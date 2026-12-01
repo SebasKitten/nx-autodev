@@ -12,11 +12,11 @@ index 8f907d9..1b65a6e 100644
  
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..5806c54
+index 0000000..80addb5
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,409 @@
-+// autodev_ext.h - switch-autodev-kit commands (0.3.1). Included by main.c after g_cap_buf / CAP_SIZE.
+@@ -0,0 +1,406 @@
++// autodev_ext.h - switch-autodev-kit commands (0.3.2). Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
 +//
@@ -34,7 +34,8 @@ index 0000000..5806c54
 +//   fileGet <path>               -> "FILE <n>\n" + n bytes                                      | "ERR ..."
 +//   filePut <path> <size> [force]-> the client sends <size> raw bytes right after the line; written to <path>.tmp, then
 +//                                   renamed over <path>.  -> "OK <size> total_us=.. rx_us=.. wait_us=.. wr_us=.. alloc_us=.. thread=0|1"
-+//                                   (direct fs writes; recv and SD write overlap on two buffer halves; "legacy" = old stdio path)
++//                                   (direct fs writes; recv and SD write overlap on two buffer halves; the old file is swapped
++//                                   via <path>.bak). A malformed size or an incomplete payload closes the connection.
 +//   fileHash <path> [<path> ...] -> "<sha256 hex|-> <size|-1> <path>" per path, then "END <n> us=<t>"
 +//   fileDel <path> [force]       -> "OK" | "ERR ..."   (files only)
 +//   Writes / deletes under atmosphere/, bootloader/, Nintendo/ or emummc/ need the trailing "force".
@@ -52,6 +53,7 @@ index 0000000..5806c54
 +#include "dcgrid.h"
 +
 +static int g_client_fd = -1;
++static int g_drop_client;   // set by a command on a framing error; the main loop closes the client after the reply
 +#define AX_GW 160
 +#define AX_GH 90
 +static uint8_t ax_grid[AX_GW * AX_GH * 3];
@@ -101,6 +103,13 @@ index 0000000..5806c54
 +}
 +static int ax_path(const char* rel, char* out, size_t sz) {   // 1 = ok
 +    if (!rel || !rel[0] || rel[0] == '/' || strstr(rel, "..") || strchr(rel, '\\') || strchr(rel, ':')) return 0;
++    size_t n = strlen(rel);
++    if (n + 16 > FS_MAX_PATH || n + 7 > sz) return 0;   // room for "sdmc:/" and ".tmp" / ".bak" (no silent truncation)
++    for (const char* s = rel; *s; ) {   // 0.3.2: no empty or "." components ("a//b", "./atmosphere" bypassed the protected check)
++        const char* e = strchr(s, '/'); size_t k = e ? (size_t)(e - s) : strlen(s);
++        if (k == 0 ? e != NULL : (k == 1 && s[0] == '.')) return 0;
++        s += k + (e ? 1 : 0);
++    }
 +    snprintf(out, sz, "sdmc:/%s", rel);
 +    return 1;
 +}
@@ -121,6 +130,17 @@ index 0000000..5806c54
 +// ---- direct fs helpers (sdmc device filesystem; paths "/rel")
 +static FsFileSystem* ax_fs(void) { return ax_sd() ? fsdevGetDeviceFileSystem("sdmc") : NULL; }
 +static void ax_fspath(const char* sdmc_path, char* out) { memset(out, 0, FS_MAX_PATH); snprintf(out, FS_MAX_PATH, "%s", sdmc_path + 5); }   // "sdmc:/x" -> "/x"
++// 0.3.2: replace fsp by fsp_tmp without a window where neither exists: fsp -> fsp.bak, tmp -> fsp, delete .bak;
++// on failure the old file is renamed back. (0.3.0: delete + rename; a failure in between lost e.g. exefs.nsp.)
++static int ax_replace(FsFileSystem* fs, const char* fsp_tmp, const char* fsp) {
++    char bak[FS_MAX_PATH]; memset(bak, 0, sizeof bak); snprintf(bak, sizeof bak, "%s.bak", fsp);
++    FsDirEntryType t; int had = R_SUCCEEDED(fsFsGetEntryType(fs, fsp, &t)) && t == FsDirEntryType_File;
++    fsFsDeleteFile(fs, bak);
++    if (had && R_FAILED(fsFsRenameFile(fs, fsp, bak))) { fsFsDeleteFile(fs, fsp_tmp); return -1; }
++    if (R_FAILED(fsFsRenameFile(fs, fsp_tmp, fsp))) { if (had) fsFsRenameFile(fs, bak, fsp); fsFsDeleteFile(fs, fsp_tmp); return -1; }
++    if (had) fsFsDeleteFile(fs, bak);
++    return 0;
++}
 +
 +// ---- upload writer thread: g_cap_buf is split in two halves; the main thread recv()s into one while this thread
 +// writes the other to the SD card (fsFileWrite), so TCP keeps flowing during SD writes.
@@ -332,57 +352,34 @@ index 0000000..5806c54
 +        return 1;
 +    }
 +    if (!strcmp(c, "filePut")) {
++        // 0.3.2: framing first. If the size does not parse, the payload length is unknown: reply and drop the client so
++        // payload bytes are never parsed as commands (paths with spaces used to end up here).
++        char* end = NULL; unsigned long long n = 0; int bad = argc < 3 || argc > 4;
++        if (!bad) { n = strtoull(argv[2], &end, 10); bad = end == argv[2] || *end || argv[2][0] == '-' || n > 0xFFFFFFFFull; }
++        if (!bad && argc == 4 && strcmp(argv[3], "force")) bad = 1;
++        if (bad || !g_cap_buf || g_client_fd < 0) { printf("ERR filePut <path> <size> [force] (connection closed)\n"); g_drop_client = 1; return 1; }
 +        char p[FS_MAX_PATH], tmp[FS_MAX_PATH + 8];
-+        if (argc < 3) { printf("ERR filePut <path> <size> [force]\n"); return 1; }
-+        long long n = atoll(argv[2]);
 +        int ok_path = ax_path(argv[1], p, sizeof p);
-+        int allowed = ok_path && (!ax_protected(argv[1]) || ax_has_force(argc, argv, 3));
-+        if (n < 0 || n > 0xFFFFFFFFLL || !g_cap_buf || g_client_fd < 0) { printf("ERR filePut size\n"); return 1; }
-+        int legacy = 0; for (int i = 3; i < argc; i++) if (!strcmp(argv[i], "legacy")) legacy = 1;   // old stdio path (A/B)
++        int allowed = ok_path && (!ax_protected(argv[1]) || argc == 4);
 +        u64 t0 = armGetSystemTick();
-+        if (allowed && ax_sd()) {   // create parent directories
++        FsFileSystem* fs = allowed ? ax_fs() : NULL;
++        char fsp_tmp[FS_MAX_PATH], fsp[FS_MAX_PATH];
++        if (fs) {   // create parent directories
 +            char dir[FS_MAX_PATH]; snprintf(dir, sizeof dir, "%s", p);
 +            for (char* s = dir + 6; *s; s++) if (*s == '/') { *s = 0; mkdir(dir, 0777); *s = '/'; }
 +            snprintf(tmp, sizeof tmp, "%s.tmp", p);
++            ax_fspath(tmp, fsp_tmp); ax_fspath(p, fsp);
 +        }
-+        if (!legacy) {
-+            FsFileSystem* fs = allowed ? ax_fs() : NULL;
-+            char fsp_tmp[FS_MAX_PATH], fsp[FS_MAX_PATH];
-+            if (fs) { ax_fspath(tmp, fsp_tmp); ax_fspath(p, fsp); }
-+            u64 t_rx, t_wait, t_alloc; int thr;
-+            int r = ax_put_direct(fs, fsp_tmp, (u64)n, allowed && fs, &t_rx, &t_wait, &t_alloc, &thr);
-+            if (!ok_path) { printf("ERR bad path\n"); return 1; }
-+            if (!allowed) { printf("ERR protected path (add force)\n"); return 1; }
-+            if (r == 2) { printf("ERR payload incomplete\n"); return 1; }
-+            if (r == 1 || !fs) { printf("ERR write failed\n"); return 1; }
-+            fsFsDeleteFile(fs, fsp);
-+            if (R_FAILED(fsFsRenameFile(fs, fsp_tmp, fsp))) { printf("ERR rename\n"); return 1; }
-+            printf("OK %lld total_us=%llu rx_us=%llu wait_us=%llu wr_us=%llu alloc_us=%llu thread=%d\n", n, (unsigned long long)ax_us(t0),
-+                   (unsigned long long)(armTicksToNs(t_rx) / 1000), (unsigned long long)(armTicksToNs(t_wait) / 1000),
-+                   (unsigned long long)(armTicksToNs(ax_wr_ticks) / 1000), (unsigned long long)(armTicksToNs(t_alloc) / 1000), thr);
-+            return 1;
-+        }
-+        FILE* f = allowed && ax_sd() ? fopen(tmp, "wb") : NULL;
-+        u64 t_rx = 0, t_wr = 0;
-+        long long left = n; int rx_ok = 1;
-+        while (left > 0) {   // always drain the payload so the connection stays in sync
-+            u64 k = left > (long long)CAP_SIZE ? CAP_SIZE : (u64)left;
-+            u64 t = armGetSystemTick();
-+            if (!ax_recv_exact(g_client_fd, (u8*)g_cap_buf, k)) { rx_ok = 0; break; }
-+            t_rx += armGetSystemTick() - t; t = armGetSystemTick();
-+            if (f && fwrite(g_cap_buf, 1, (size_t)k, f) != k) { fclose(f); f = NULL; remove(tmp); allowed = -1; }
-+            t_wr += armGetSystemTick() - t;
-+            left -= (long long)k;
-+        }
++        u64 t_rx, t_wait, t_alloc; int thr;
++        int r = ax_put_direct(fs, fsp_tmp, (u64)n, fs != NULL, &t_rx, &t_wait, &t_alloc, &thr);   // drains the payload even when refused
++        if (r == 2) { printf("ERR payload incomplete (connection closed)\n"); g_drop_client = 1; return 1; }
 +        if (!ok_path) { printf("ERR bad path\n"); return 1; }
-+        if (allowed == 0) { printf("ERR protected path (add force)\n"); return 1; }
-+        if (!f) { printf("ERR write failed\n"); return 1; }
-+        fclose(f);
-+        if (!rx_ok) { remove(tmp); printf("ERR payload incomplete\n"); return 1; }
-+        remove(p);
-+        if (rename(tmp, p)) { printf("ERR rename\n"); return 1; }
-+        printf("OK %lld total_us=%llu rx_us=%llu wait_us=0 wr_us=%llu alloc_us=0 thread=0 legacy=1\n", n, (unsigned long long)ax_us(t0),
-+               (unsigned long long)(armTicksToNs(t_rx) / 1000), (unsigned long long)(armTicksToNs(t_wr) / 1000));
++        if (!allowed) { printf("ERR protected path (add force)\n"); return 1; }
++        if (r == 1 || !fs) { printf("ERR write failed\n"); return 1; }
++        if (ax_replace(fs, fsp_tmp, fsp)) { printf("ERR rename\n"); return 1; }
++        printf("OK %llu total_us=%llu rx_us=%llu wait_us=%llu wr_us=%llu alloc_us=%llu thread=%d\n", n, (unsigned long long)ax_us(t0),
++               (unsigned long long)(armTicksToNs(t_rx) / 1000), (unsigned long long)(armTicksToNs(t_wait) / 1000),
++               (unsigned long long)(armTicksToNs(ax_wr_ticks) / 1000), (unsigned long long)(armTicksToNs(t_alloc) / 1000), thr);
 +        return 1;
 +    }
 +    if (!strcmp(c, "fileHash")) {   // fileHash <path> [<path> ...] -> "<sha256|-> <size> <path>" per path, then "END <n> us=<t>"
@@ -621,7 +618,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..b37b2ba 100644
+index 92e6283..9b1cadd 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -898,7 +895,7 @@ index 92e6283..b37b2ba 100644
      // freeze thread
      mutexInit(&freezeMutex);
      rc = threadCreate(&freezeThread, sub_freeze, (void*)&freeze_thr_state, NULL, THREAD_SIZE, 0x2C, -2);
-@@ -1025,6 +1196,8 @@ int main()
+@@ -1025,12 +1196,20 @@ int main()
  
      flashLed();
  
@@ -907,7 +904,19 @@ index 92e6283..b37b2ba 100644
      while (true)
      {
          poll(pfds, fd_count, -1);
-@@ -1038,6 +1211,9 @@ int main()
+         mutexLock(&freezeMutex);
+         for (int i = 0; i < fd_count; i++)
+         {
++            if (pfds[i].fd != listenfd && (pfds[i].revents & (POLLHUP | POLLERR | POLLNVAL)) && !(pfds[i].revents & POLLIN))
++            {   // 0.3.2: hung-up / errored client without data: drop it (only POLLIN was handled before)
++                shutdown(pfds[i].fd, SHUT_RDWR); close(pfds[i].fd);
++                del_from_pfds(pfds, i, &fd_count);
++                continue;
++            }
+             if (pfds[i].revents & POLLIN)
+             {
+                 if (pfds[i].fd == listenfd)
+@@ -1038,6 +1217,9 @@ int main()
                      newfd = accept(listenfd, (struct sockaddr*)&client, (socklen_t*)&c);
                      if (newfd != -1)
                      {
@@ -917,7 +926,19 @@ index 92e6283..b37b2ba 100644
                          add_to_pfds(&pfds, newfd, &fd_count, &fd_size);
                      }
                      else {
-@@ -1071,7 +1247,9 @@ int main()
+@@ -1054,9 +1236,10 @@ int main()
+                     bool readEnd = false;
+                     int readBytesSoFar = 0;
+                     while (!readEnd) {
+-                        int len = recv(pfds[i].fd, &linebuf[readBytesSoFar], 1, 0);
++                        int len = readBytesSoFar < MAX_LINE_LENGTH - 1 ? recv(pfds[i].fd, &linebuf[readBytesSoFar], 1, 0) : -1;   // 0.3.2: overlong line -> drop client (was a heap overflow)
+                         if (len <= 0)
+                         {
++                            shutdown(pfds[i].fd, SHUT_RDWR);   // stdout may still hold a dup of this socket
+                             close(pfds[i].fd);
+                             del_from_pfds(pfds, i, &fd_count);
+                             readEnd = true;
+@@ -1071,11 +1254,19 @@ int main()
                                  fflush(stdout);
                                  dup2(pfds[i].fd, STDOUT_FILENO);
  
@@ -927,6 +948,16 @@ index 92e6283..b37b2ba 100644
  
                                  if (echoCommands) {
                                      printf("%s\n", linebuf);
+                                 }
++                                if (g_drop_client) {   // 0.3.2: framing error (e.g. filePut payload not fully consumed): never parse payload bytes as commands
++                                    g_drop_client = 0;
++                                    fflush(stdout);
++                                    shutdown(pfds[i].fd, SHUT_RDWR); close(pfds[i].fd);
++                                    del_from_pfds(pfds, i, &fd_count);
++                                }
+                             }
+                         }
+                     }
 diff --git a/sys-botbase/source/reboot_core.h b/sys-botbase/source/reboot_core.h
 new file mode 100644
 index 0000000..10944bf

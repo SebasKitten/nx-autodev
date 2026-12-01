@@ -34,7 +34,7 @@ Requirements: Atmosphère, hekate (for remote reboot), console and PC on the sam
 
 Later updates can be installed remotely: `swkit install-sysmodule sd/atmosphere/contents/430000000000000B/exefs.nsp --reboot`.
 
-Build `0.3.1`: `exefs.nsp` SHA-256 `E1A5F8B9AAFE55F7F1E7BC0426985780ED51E2FD4F84AF3F9C5ED0C031CB5905`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2); earlier builds also on Mariko/OLED.
+Build `0.3.2`: `exefs.nsp` SHA-256 `3AB07A37FE9D62179051AC8BBAD5DCBAFF14A2AEDE624DF386CD6947541BE260`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2); earlier builds also on Mariko/OLED.
 
 ## swkit at a glance
 
@@ -68,7 +68,8 @@ Measured on an Erista (Wi-Fi, 0.3.1): command round trip 10 ms, screenshot 64 ms
 | Per-client socket timeouts; `args.c` leak fixed | One stalled client no longer blocks others; free memory stays flat. |
 | New: `screenGrid`, `pixelAt`, `screenHash`, `screenTiming`, `pixelPeekBin` | Screen recognition on the console (DC-only JPEG decode, 160×90 block colours) and binary screenshots. |
 | New: `sysinfo` | Firmware, Atmosphère, hw type, uptime, battery, charger, perf mode, temperature, heap, running title. |
-| New: `fileList`, `fileGet`, `filePut`, `fileHash`, `fileDel` | SD access without FTP (`filePut` writes `<path>.tmp`, then replaces the target; receive and SD write overlap; `atmosphere/`, `bootloader/`, `Nintendo/`, `emummc/` need `force`). |
+| New: `fileList`, `fileGet`, `filePut`, `fileHash`, `fileDel` | SD access without FTP (`filePut` writes `<path>.tmp` and swaps it in via `<path>.bak`, so the target is never missing; receive and SD write overlap; `atmosphere/`, `bootloader/`, `Nintendo/`, `emummc/` need `force`). |
+| Framing hardening | Lines over 22 KB, a malformed `filePut` size or an incomplete upload close the connection, so upload bytes are never run as commands. Paths with empty or `.` components are refused. |
 | New: `rebootCaps`, `rebootTo`, one-shot auto-unlock | Remote reboot into a hekate entry and back to HOME without touching the console. |
 
 Free heap with all features: ~40 KB, stable (no growth over 150 mixed commands).
@@ -95,6 +96,7 @@ fileDel PATH [force]       -> "OK"
 rebootCaps                 -> "rebootTo 1 ... uptime=<s>"
 rebootTo E L [dry] [nounlock] [payload] [kipmatch=S] [hw=erista|mariko]
 ```
+Security: the service is unauthenticated. Anyone on the LAN can read/write the SD card, reboot the console and use upstream memory peek/poke; use it on a trusted network only.
 Stock clients that send an empty "flush" line after each query keep working. Input commands have no acknowledgement: verify with a screenshot. Memory peek/poke commands from upstream still exist in the sysmodule; `swkit` does not expose them.
 
 ## Remote reboot

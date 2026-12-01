@@ -237,6 +237,27 @@ class KitOnlyTest(KitTest):
         rc, r = self.sw("put", src, "switch/t.bin")
         self.assertEqual((rc, r["device"]["thread"]), (0, 1), r)
 
+    def test_bad_sd_paths_rejected(self):
+        src = os.path.join(self.tmp, "t.bin")
+        open(src, "wb").write(b"1")
+        for argv in (["put", src, "switch/a b.bin"], ["get", "../x", self.tmp], ["rm", "/abs"], ["ls", "a:b"]):
+            rc, r = self.sw(*argv)
+            self.assertEqual(rc, swkit.EXIT_USAGE, (argv, r))
+
+    def test_bad_fileput_closes_connection(self):
+        import socket
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=3)
+        s.sendall(b"filePut switch/x.bin 12abc\r\nfileDel switch/x.bin\r\n")
+        data = b""
+        while True:
+            d = s.recv(4096)
+            if not d:
+                break
+            data += d
+        s.close()
+        self.assertIn(b"connection closed", data)
+        self.assertNotIn(b"OK", data)   # the following line was not executed as a command
+
     def test_failed_reboot_is_json(self):
         rc, r = self.sw("reboot", "--entry", "1")   # mock refuses real reboots -> code != 0, must still be JSON
         self.assertNotEqual(rc, 0)
@@ -253,9 +274,12 @@ class KitOnlyTest(KitTest):
 
     def test_install_sysmodule(self):
         nsp = os.path.join(self.tmp, "exefs.nsp")
-        open(nsp, "wb").write(b"PFS0" + bytes(1000))
+        open(nsp, "wb").write(b"PFS0" + bytes(5000))
         rc, r = self.sw("install-sysmodule", nsp)
         self.assertEqual(rc, 0, r)
+        open(nsp, "wb").write(b"NOPE" + bytes(5000))
+        rc, r = self.sw("install-sysmodule", nsp)
+        self.assertEqual(rc, swkit.EXIT_USAGE, r)
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "sd", "atmosphere", "contents", swkit.SYSBOTBASE_TID, "exefs.nsp")))
 
     def test_reboot_dry(self):
