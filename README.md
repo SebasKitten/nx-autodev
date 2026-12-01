@@ -116,4 +116,4 @@ It confirms the reboot by the command's own connection dying **and** the uptime 
 
 ## Licence and attribution
 
-Based on [sys-botbase](https://github.com/olliz0r/sys-botbase) by olliz0r and contributors, commit `45b6a6419624ed1a1f34aabc9f37336d5f130e61` (v2.5), licensed under GPL-3.0. The modified binary and the patch are distributed under the same licence; see [LICENSE](LICENSE). Corresponding source = upstream commit + `src/sys-botbase-v2.5-lowmem.patch`. hekate boot-config / RTC reboot-reason formats follow hekate's public source.
+Based on [sys-botbase](https://github.com/olliz0r/sys-botbase) by olliz0r and contributors, commit `45b6a6419624ed1a1f34aabc9f37336d5f130e61` (v2.5), licensed under GPL-3.0. This whole repository (binary, patch, tools, tests and docs) is licensed under GPL-3.0; see [LICENSE](LICENSE). Corresponding source = upstream commit + `src/sys-botbase-v2.5-lowmem.patch`. hekate boot-config / RTC reboot-reason formats follow hekate's public source.
