@@ -36,8 +36,10 @@ def main(argv=None):
     a = ap.parse_args(argv)
     os.makedirs(a.dir, exist_ok=True)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):    # Windows: no second listener may share the port
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:                                         # POSIX: rebind despite TIME_WAIT leftovers (never shares a listening port)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         srv.bind(("0.0.0.0", a.port))
     except OSError as e:
