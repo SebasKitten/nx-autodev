@@ -1,13 +1,14 @@
 # Roadmap
 
 ## Next
-- **Unlock rework for the HOME lock**: test on a console whether a button with no HOME function (ZR, else ZL) unlocks both the start screen and the "press the same button three times" screen (at boot and after wake), and that ZR×3 on HOME does nothing. If yes: unlock = ZR×3 then confirm HOME, no A presses. Needs lock-screen reference frames.
-- Verify the `picker` and `lock3` classifier rules on real frames (none captured yet).
 - `launchTitle <tid>` / `launchHbmenu` from the sysmodule to replace the R+A title-override sequence.
 - MCP server wrapper around swkit (`switch_screen`, `switch_press`, ... as agent tools).
-- Input record / replay with timing for repeatable UI tests.
-- Optional dark-theme rules for the classifier.
+- Classifier rules for the `error` class measured on Basic Black and on an Erista (measured on a Mariko, Basic White so far; the applet is black in both themes).
+- Macro recording verified with a human on a physical controller (the virtual-controller path is verified).
 
 ## Done
+- 0.5.0: `doctor`, crash capture + symbolization in `run`, telemetry (`perf`, `run --perf-every`, overhead measured within noise), `wake`, launch counter + `run --reboot-after`, input macros (play / record), `--console a,b` fan-out.
+- 0.4.6: Screen Lock (`lock3`) unlock with ZR ×3, both themes; `picker` and `lock3` rules from real frames.
+- 0.4.x: reboot planner and guards, multi-console stdio mux, on-console `launchTile`.
 - 0.3.0: latency, on-console screen grid, binary screenshots, sysinfo, SD files, swkit CLI, verified auto-unlock (see CHANGELOG).
 - Step 1 finding: the capture service's raw stream is refused on retail units (rc 0x668ce); see `experimental/step1/RESULTS.md`.

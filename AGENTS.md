@@ -9,9 +9,9 @@ Read this before sending anything to a console. Setup, architecture and the dev 
 - `swkit info` first. `"kit": true` = this sysmodule (fast grid, files, reboot). `false` = stock sys-botbase: input, screenshots and screen recognition still work (slower), no files / reboot / sysinfo.
 
 ## Loop: observe -> act -> verify
-1. `swkit info` — console reachable? `alert` false? `lease` free or yours?
+1. `swkit info` — console reachable? `alert` false? `lease` free or yours? (`swkit doctor` once per session: every `fail` / `warn` has a `fix`; report `fail` items to the user.)
 2. `swkit lease take --tag <run>` for anything longer than a single command.
-3. `swkit screen` — decide from the class (`home`+`tile`, `hbmenu`, `dialog`, `start`, `lock3`, `picker`, `dark`, `other`; HOME / start / dialog work in both Basic White and Basic Black) and, when unsure, from `swkit shot x.jpg` (look at the image).
+3. `swkit screen` — decide from the class (`home`+`tile`, `hbmenu`, `dialog`, `error` (crash dialog), `start`, `lock3`, `picker`, `dark`, `other`; HOME / start / dialog work in both Basic White and Basic Black) and, when unsure, from `swkit shot x.jpg` (look at the image).
 4. Act with one input (`press`, `stick`, `touch`).
 5. Verify with `swkit wait --change` / `--screen X` or a new `screen` / `shot`. `"ok": true` on an input only means sys-botbase processed it.
 6. `swkit lease release` when done.
@@ -34,14 +34,20 @@ swkit run build/app.nro --shot-every 10 --timeout 300
 ```
 `swkit launch` (nx-autodev 0.4.1+) does only the launch step on the console: it refuses without pressing anything unless HOME shows the launch tile selected. `run` refuses (exit 5) unless the console is on hbmenu, or on HOME with the configured launch tile selected (`tile` in consoles.json); `--close` lets it close a running title first. It then does R+A (title override) -> hbmenu -> Y (NetLoader, verified) -> `nxlink -s`. Needs devkitPro `nxlink` (PATH, `$DEVKITPRO`, or `NXLINK`).
 
+A crash ends the run with exit 1 and `crash.backtrace` (symbolized from the `.elf` next to the `.nro`, or `--elf`); the crash dialog is already closed. Report the backtrace; don't rerun the same build hoping it passes. `--perf-every 1` adds clocks / temperatures / battery to the run (measured overhead within noise). Long batches: `--reboot-after 60`.
+On several consoles at once: `swkit --console a,b run ...` (one JSON, `results` per console).
+
 ## Files and crashes
-`swkit sync build/sd switch/myapp` (only changed files), `swkit put build/data.bin switch/myapp/`, `swkit get switch/myapp/log.txt .`, `swkit crashes --fetch crash/` after a crash dialog.
+`swkit sync build/sd switch/myapp` (only changed files), `swkit put build/data.bin switch/myapp/`, `swkit get switch/myapp/log.txt .`, `swkit crashes --fetch crash/` + `swkit symbolize REPORT --elf app.elf` for a crash outside `run`.
+
+## Input macros
+`swkit macro play steps.txt` replays a fixed input sequence (format in README); it releases everything at the end. Same hard rules as single inputs: a macro must start with a `screen CLASS` check, and never contain A on HOME. `macro record` only records what a human does on the console.
 
 ## Reboot and recovery
 - `swkit reboot --dry`, then `swkit reboot`: exit 0 = confirmed by uptime reset and HOME reached.
 - Screenshot fails but `info` works -> `swkit recover`.
-- Crash dialog ("The software was closed...") seen in a frame -> `swkit press A`.
-- Stuck, or many R+A launches since boot (launch failures start around 80-180 on HOS 22.x) -> `swkit reboot`.
+- `dark` screen -> `swkit wake` (`--unlock` also passes Start / Screen Lock). Crash dialog (`error`) -> `swkit wake` or `swkit press A`.
+- Stuck, or many launches since boot (`doctor` / `sysinfo` `launches`; R+A failures start around 80-180 on HOS 22.x) -> `swkit reboot`.
 - `swkit reboot` exit 6 / 7 / 11, or exit 9 that persists -> stop and ask a human.
 
 ## Offline

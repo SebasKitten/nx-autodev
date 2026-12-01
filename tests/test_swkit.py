@@ -71,6 +71,7 @@ class ClassifierTest(unittest.TestCase):
         "light_settings": ("other", None), "dark_settings": ("other", None), "light_sleep_dialog": ("dialog", None), "dark_sleep_dialog": ("dialog", None), "light_picker": ("picker", None), "dark_picker": ("picker", None),
         "light_lock3": ("lock3", None),   # Screen Lock "Press the same button three times" (Mariko OLED, sysmodule screenGrid)
         "dark_lock3": ("lock3", None),    # same screen in Basic Black (grid decoded from a pixelPeek JPEG)
+        "error_dialog": ("error", None),  # "The software was closed because an error occurred." after an app crash
     }
 
     def test_real_screens(self):
@@ -530,6 +531,125 @@ class MuxTest(unittest.TestCase):
     def test_kit_caps_detection(self):
         self.assertTrue(swkit.is_kit_caps("rebootTo 1 <entry> <list> [dry] bootInfo uptime=5 kit=0.4.2 auth=0 memory=0"))
         self.assertFalse(swkit.is_kit_caps("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [rtc] [kipmatch=s] [hw=s] uptime=576"))
+
+
+CRASH_REPORT = """Atmosphere Crash Report (v1.7):
+Result:                          0x367 (2359-0001)
+Process Info:
+    Process Name:                hbloader
+    Program ID:                  01006bd001e06000
+Exception Info:
+    Type:                        User Break
+    Address:                     0000004b57d33104 (myapp + 0x438104)
+Crashed Thread Info:
+    Registers:
+        LR:                      0000004b57d2fcac (myapp + 0x434cac)
+        PC:                      0000004b57d33100 (myapp + 0x438100)
+    Stack Trace:
+        ReturnAddress[00]:       0000004b57d1dfb8 (myapp + 0x422fb8)
+        ReturnAddress[01]:       0000007100001000 (nnSdk + 0x1000)
+"""
+
+FAKE_ADDR2LINE = r'''
+import sys
+args = sys.argv[1:]
+addrs = [a for a in args if a.startswith("0x")]
+for a in addrs:
+    print("0x%016x" % int(a, 16))
+    print("func_%x" % int(a, 16))
+    print("src/main.c:%d" % (int(a, 16) % 1000))
+'''
+
+
+class DevAidsTest(KitTest):
+    """0.5.0: telemetry, doctor, wake, macros, crash symbolization, multi-console fan-out (against the mock)."""
+
+    def setUp(self):
+        mock_botbase.State.grid, mock_botbase.State.title, mock_botbase.State.inputs = None, "", []
+        mock_botbase.State.sleep_handheld = 5
+
+    def test_perf(self):
+        rc, r = self.sw("perf", "--every", "0.1", "--duration", "0.35", "--out", os.path.join(self.tmp, "p.csv"))
+        self.assertEqual(rc, 0, r)
+        self.assertGreaterEqual(r["samples"], 3)
+        self.assertEqual(r["cpu_mhz"]["max"], 1020)
+        self.assertEqual(r["batt_ma"]["min"], -850)
+        head = open(os.path.join(self.tmp, "p.csv")).readline().strip().split(",")
+        self.assertEqual(head[:4], ["t", "cpu_mhz", "gpu_mhz", "emc_mhz"])
+
+    def test_doctor(self):
+        port = str(free_port())
+        env = {"SWITCH_NXMUX_PORT": port}
+        try:
+            mock_botbase.State.sleep_handheld = 2
+            rc, r = self.sw("doctor", env=env)
+            by = {c["check"]: c for c in r["checks"]}
+            self.assertEqual(by["auto-sleep (handheld)"]["status"], "fail", r)
+            self.assertIn("fix", by["auto-sleep (handheld)"])
+            self.assertEqual(by["app output path"]["status"], "ok", by["app output path"])   # mock netTest really connects
+            self.assertEqual(by["screen lock"]["status"], "info")
+            self.assertFalse(r["ok"])
+            mock_botbase.State.sleep_handheld = 5
+            rc, r = self.sw("doctor", "--no-net", env=env)
+            self.assertTrue(r["ok"], [c for c in r["checks"] if c["status"] == "fail"])
+        finally:
+            run(["mux", "stop"], dict(self.env, **env))
+
+    def test_wake(self):
+        mock_botbase.State.grid = (160, 90, open(os.path.join(DATA, "screens", "light_home_tile0.rgb"), "rb").read())
+        rc, r = self.sw("wake")
+        self.assertEqual((rc, r["home_presses"], r["screen"]), (0, 0, "home"), r)
+        mock_botbase.State.grid = (160, 90, bytes(160 * 90 * 3))
+        rc, r = self.sw("wake", "--tries", "1")
+        self.assertEqual(rc, swkit.EXIT_TIMEOUT, r)
+        self.assertIn("click HOME", mock_botbase.State.inputs)
+
+    def test_macro_play(self):
+        f = os.path.join(self.tmp, "m.txt")
+        open(f, "w").write("# test\npress ZR 30\nwait 0.05\nstick LEFT 100 -200 20\ndown B\nup B\ntouch 10 20\n")
+        rc, r = self.sw("macro", "play", f)
+        self.assertEqual((rc, r["played"]), (0, 6), r)
+        ins = mock_botbase.State.inputs
+        for want in ("press ZR", "release ZR", "setStick LEFT 100 -200", "setStick LEFT 0 0", "press B", "release B", "touch 10 20"):
+            self.assertIn(want, ins)
+        open(f, "w").write("press NOPE\n")
+        rc, r = self.sw("macro", "play", f, "--dry")
+        self.assertEqual(rc, swkit.EXIT_USAGE, r)
+
+    def test_macro_record(self):
+        mock_botbase.State.input_seq = [(0, 0, 0), (1, 0, 0), (1, 0, 0), (1 | 512, 20000, 0), (0, 0, 0), (0, 0, 0, 2)]
+        f = os.path.join(self.tmp, "rec.txt")
+        rc, r = self.sw("macro", "record", f, "--duration", "0.5", "--hz", "20")
+        self.assertEqual(rc, 0, r)
+        txt = open(f).read()
+        for want in ("down A", "down ZR", "stick LEFT 20480 0", "up A", "up ZR", "stick LEFT 0 0", "press B 50"):   # B: tap between polls
+            self.assertIn(want, txt)
+        rc, r = self.sw("macro", "play", f)   # a recording plays back
+        self.assertEqual(rc, 0, r)
+
+    def test_symbolize(self):
+        crash = swkit.parse_crash(CRASH_REPORT)
+        self.assertEqual(crash["exception"], "User Break")
+        self.assertEqual([f["kind"] for f in crash["frames"]], ["LR", "PC", "ReturnAddress[00]", "ReturnAddress[01]"])
+        rep, elf, a2l = (os.path.join(self.tmp, n) for n in ("c.log", "myapp.elf", "a2l.py"))
+        open(rep, "w").write(CRASH_REPORT)
+        open(elf, "wb").write(b"\x7fELF")
+        open(a2l, "w").write(FAKE_ADDR2LINE)
+        rc, r = run(["symbolize", rep, "--elf", elf], {"ADDR2LINE": a2l})
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(r["module"], "myapp")
+        self.assertEqual(len(r["backtrace"]), 3)   # nnSdk frame skipped
+        self.assertIn("func_438100", r["backtrace"][1])   # PC: exact offset
+        self.assertIn("func_434ca8", r["backtrace"][0])   # LR: offset - 4 (call site)
+
+    def test_fan_out(self):
+        cj = os.path.join(self.tmp, "consoles_fan.json")
+        json.dump({"a": {"host": "127.0.0.1", "port": self.port}, "b": {"host": "127.0.0.1", "port": self.port}}, open(cj, "w"))
+        rc, r = run(["--console", "a,b", "sysinfo"], dict(self.env, SWITCH_CONSOLES=cj))
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(sorted(r["results"]), ["a", "b"])
+        self.assertTrue(all(x["ok"] for x in r["results"].values()))
+        self.assertEqual(r["results"]["a"]["console"], "a")
 
 
 class AuthTest(unittest.TestCase):

@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jpegdc  # noqa: E402
 
-VERSION = "0.4.6"
+VERSION = "0.5.0"
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
@@ -66,7 +66,7 @@ def load_consoles() -> dict:
              str(Path.home() / ".config" / "switch-autodev-kit" / "consoles.json")]   # name before 0.4.0
     for c in cands:
         if c and Path(c).is_file():
-            return json.loads(Path(c).read_text(encoding="utf-8"))
+            return json.loads(Path(c).read_text(encoding="utf-8-sig"))
     return {}
 
 
@@ -339,6 +339,14 @@ def classify(w, h, rgb, tile_count=6) -> dict:
     res = {"screen": "other", "tile": None}
     if max(rgb) < 20:
         return dict(res, screen="dark", detail="black")
+    # Error applet ("The software was closed because an error occurred.", black in both themes): black background,
+    # OK button with a cyan border; A dismisses it.
+    def cyan(x, y):
+        r, g, b = px(x, y)
+        return g - r >= 60 and b - r >= 60 and g >= 100
+    if (all(lum(x, y) < 20 for x, y in ((100, 100), (1180, 100), (100, 450), (1180, 450), (640, 600)))
+            and cyan(460, 564) and cyan(820, 564) and lum(520, 564) < 20 and lum(760, 564) < 20):
+        return dict(res, screen="error")
     top, mid = lum(640, 30), lum(640, 360)
     blue = sum(1 for x in (20, 300, 600, 900) if px(x, 712)[2] - px(x, 712)[0] > 50)
     if blue >= 3:
@@ -445,7 +453,7 @@ def lease_path(cfg) -> Path:
 def read_lease(cfg):
     p = lease_path(cfg)
     try:
-        d = json.loads(p.read_text(encoding="utf-8"))
+        d = json.loads(p.read_text(encoding="utf-8-sig"))
         d["active"] = datetime.fromisoformat(d["expires"]) > datetime.now(timezone.utc)
         return d
     except (OSError, ValueError, KeyError):
@@ -1245,7 +1253,7 @@ def cmd_setup(cfg, args):
         out["ok"] = out["ok"] and code == 0
     if args.save and rec and out["ok"]:
         path = Path(os.environ.get("SWITCH_CONSOLES") or "consoles.json")
-        cons = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        cons = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
         ent = cons.get(args.save, {})
         ent.update(host=cfg["host"], reboot_entry=rec["entry"], reboot_list=rec["list"], hw=info["boot"].get("hw", ""))
         if cfg["port"] != 6000:
@@ -1418,6 +1426,20 @@ def cmd_mux(cfg, args):
     return {"ok": True, "running": bool(r), "info": r, "port": port, "dir": str(d), "registered": regs}
 
 
+def dismiss_error(c):
+    """Press A on the error applet ('The software was closed because an error occurred.') and wait for it to go."""
+    press(c, "A")
+    st = None
+    for _ in range(12):   # the fade to HOME passes through 'other' frames
+        time.sleep(0.5)
+        st = classify(*grab_grid(c))
+        if st["screen"] not in ("error", "other", "dark"):
+            return st
+    if st["screen"] == "error":
+        raise SwkitError("error dialog still up after A", EXIT_TIMEOUT)
+    return st
+
+
 def close_title(c):
     """HOME -> X -> verify close dialog -> A. Returns True when no title runs afterwards."""
     press(c, "HOME")
@@ -1442,6 +1464,8 @@ def ensure_hbmenu(cfg, args, c):
     st = classify(*grab_grid(c))
     if st["screen"] == "hbmenu":
         return st
+    if st["screen"] == "error":   # left over from an earlier crash
+        st = dismiss_error(c)
     tid = title_id(c)
     if tid and st["screen"] != "home":
         if not args.close:
@@ -1486,8 +1510,18 @@ def cmd_run(cfg, args):
     prev = take_lease(cfg, f"run {nro.name}", max(30, int(args.timeout / 60) + 10), getattr(args, "ignore_lease", False))
     run_dir = Path(args.out or (state_dir() / "runs" / f"{nro.stem}-{datetime.now():%Y%m%d-%H%M%S}"))
     run_dir.mkdir(parents=True, exist_ok=True)
+    rebooted = None
     try:
+        if args.reboot_after:   # 0.5.0: R+A launches fail after ~80-180 per boot on HOS 22.x: reboot before that
+            with Conn(cfg["host"], cfg["port"], timeout=20) as c:
+                n = parse_kv(c.query("sysinfo", timeout=5)).get("launches")
+            if isinstance(n, int) and n >= args.reboot_after:
+                log(f"{n} launches since boot >= {args.reboot_after}: rebooting first")
+                rargs = build_parser().parse_args(["--host", cfg["host"], "reboot"])
+                rebooted = cmd_reboot(cfg, rargs)
+                rebooted = {"launches": n, "home": rebooted.get("home"), "entry": rebooted.get("entry")}
         with Conn(cfg["host"], cfg["port"], timeout=20) as c:
+            crash_before = set(list_crash_reports(c)) if not args.no_crash else set()
             ensure_hbmenu(cfg, args, c)
             press(c, "Y")
             time.sleep(1.0)
@@ -1527,10 +1561,20 @@ def cmd_run(cfg, args):
                 return False
 
         upload_failed = False
+        perf = PerfLog(cfg, run_dir / "perf.csv") if args.perf_every else None
+        next_perf = t0
         with open(nxlog, "wb") as lf:
             p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT)
             next_shot = t0 + args.shot_every if args.shot_every else None
             while time.monotonic() - t0 < args.timeout:
+                if perf and time.monotonic() >= next_perf:
+                    next_perf += args.perf_every
+                    try:
+                        perf.sample()
+                    except SwkitError as e:
+                        log("telemetry off:", e)
+                        perf.close()
+                        perf = None
                 if mode in ("mux", "none"):
                     sent = "starting server" in nxlog.read_text(encoding="utf-8", errors="replace")
                     if (mode == "mux" and mux_done()) or (mode == "none" and sent):
@@ -1580,6 +1624,37 @@ def cmd_run(cfg, args):
             res["stdio_bind_failed"] = "Only one usage" in nxtext or "Address already in use" in nxtext
         if mux_note:
             res["mux_note"] = mux_note
+        if perf:
+            perf.close()
+            res["perf"] = perf.summary()
+        if rebooted:
+            res["rebooted_first"] = rebooted
+        if not args.no_crash and not upload_failed:
+            elf = Path(args.elf) if args.elf else nro.with_suffix(".elf")
+            crash = None
+            for wait in (1.5, 4):   # creport writes the report a moment after the crash
+                time.sleep(wait)
+                try:
+                    crash = collect_crash(cfg, crash_before, run_dir, elf)
+                    if crash or timed_out:
+                        break
+                    with Conn(cfg["host"], cfg["port"], timeout=10) as c:   # wait longer only while an error dialog is up
+                        if classify(*grab_grid(c))["screen"] not in ("dialog", "error"):
+                            break
+                except SwkitError as e:
+                    log("crash check failed:", e)
+                    break
+            try:   # leave the console usable: close the error applet
+                with Conn(cfg["host"], cfg["port"], timeout=10) as c:
+                    if classify(*grab_grid(c))["screen"] == "error":
+                        dismiss_error(c)
+                        res["error_dialog"] = "dismissed"
+            except SwkitError as e:
+                res["error_dialog"] = f"not dismissed: {e}"
+            if crash:
+                res["crash"] = crash
+                raise SwkitError(f"the app crashed ({crash.get('exception') or crash.get('result')}); see crash.backtrace",
+                                 EXIT_ERR, **res)
         if upload_failed:
             res["log_tail"] = nxtext.splitlines()[-15:]
             raise SwkitError(f"nxlink upload failed (exit {p.returncode}); see log_tail", EXIT_ERR, **res)
@@ -1667,6 +1742,496 @@ def cmd_bench(cfg, args):
 
 
 # ---------------------------------------------------------------- CLI
+
+# ---------------------------------------------------------------- 0.5.0: crash reports + symbols
+
+_CRASH_ADDR = re.compile(r"^\s*(PC|LR|ReturnAddress\[\d+\]):\s+([0-9a-fA-F]+)\s+\((.+?) \+ 0x([0-9a-fA-F]+)\)")
+
+
+def list_crash_reports(c) -> list:
+    """Names of the Atmosphere crash reports on the SD card (newest first). Empty on stock builds / no folder."""
+    if not c.kit:
+        return []
+    c.send("fileList atmosphere/crash_reports")
+    names = []
+    while True:
+        ln = c.line(timeout=10)
+        if ln.startswith("ERR") or ln.startswith("END"):
+            break
+        parts = ln.split(" ", 2)
+        if len(parts) == 3 and parts[0] == "F" and parts[2].endswith(".log"):
+            names.append(parts[2])
+    return sorted(names, reverse=True)
+
+
+def parse_crash(text: str) -> dict:
+    """Atmosphere crash report -> result, process, exception and the PC / LR / return-address frames as module + offset."""
+    out = {"frames": []}
+    for ln in text.splitlines():
+        s = ln.strip()
+        for key, name in (("Result:", "result"), ("Process Name:", "process"), ("Program ID:", "program_id"), ("Type:", "exception")):
+            if s.startswith(key) and name not in out:
+                out[name] = s[len(key):].strip()
+        m = _CRASH_ADDR.match(ln)
+        if m:
+            out["frames"].append({"kind": m.group(1), "addr": m.group(2).lower(), "module": m.group(3), "offset": int(m.group(4), 16)})
+    seen, frames = set(), []
+    for f in out["frames"]:   # the report lists the crashed thread first; keep the first copy of each frame
+        k = (f["kind"], f["addr"])
+        if k not in seen:
+            seen.add(k)
+            frames.append(f)
+    out["frames"] = frames
+    return out
+
+
+def find_addr2line():
+    if os.environ.get("ADDR2LINE"):
+        return os.environ["ADDR2LINE"]
+    for n in ("aarch64-none-elf-addr2line", "aarch64-none-elf-addr2line.exe"):
+        for d in os.environ.get("PATH", "").split(os.pathsep):
+            if d and Path(d, n).is_file():
+                return str(Path(d, n))
+        p = Path(os.environ.get("DEVKITPRO", "/opt/devkitpro")) / "devkitA64" / "bin" / n
+        if p.is_file():
+            return str(p)
+    try:   # nxlink's devkitPro tree, if found
+        root = Path(find_nxlink()[-1]).resolve().parents[2]
+        for n in ("aarch64-none-elf-addr2line.exe", "aarch64-none-elf-addr2line"):
+            if (root / "devkitA64" / "bin" / n).is_file():
+                return str(root / "devkitA64" / "bin" / n)
+    except (SwkitError, IndexError):
+        pass
+    return None
+
+
+def symbolize(crash: dict, elf: Path, module: str = None) -> dict:
+    """Resolve the frames of `module` (default: the module of PC) with addr2line on the app's .elf (NROs link at 0).
+    Return addresses are looked up at offset-4 (the call instruction)."""
+    frames = crash.get("frames", [])
+    if not frames:
+        return {"symbolized": False, "why": "no frames in the report"}
+    module = module or next((f["module"] for f in frames if f["kind"] == "PC"), frames[0]["module"])
+    tool = find_addr2line()
+    if not tool:
+        return {"symbolized": False, "why": "aarch64-none-elf-addr2line not found (devkitA64, or set ADDR2LINE)"}
+    if not elf or not Path(elf).is_file():
+        return {"symbolized": False, "why": f"no .elf ({elf}); pass --elf"}
+    mine = [f for f in frames if f["module"] == module]
+    offs = [f["offset"] - (0 if f["kind"] == "PC" else 4) for f in mine]
+    pre = [sys.executable, tool] if tool.endswith(".py") else [tool]   # a .py stand-in is used by the offline tests
+    p = subprocess.run(pre + ["-e", str(elf), "-f", "-C", "-a"] + [hex(o) for o in offs], capture_output=True, text=True, timeout=60)
+    lines = p.stdout.splitlines()
+    for k, f in enumerate(mine):   # -a -f: address line, function line, file:line per address
+        f["function"] = lines[3 * k + 1] if 3 * k + 1 < len(lines) else "?"
+        f["source"] = lines[3 * k + 2] if 3 * k + 2 < len(lines) else "?"
+    return {"symbolized": True, "module": module, "elf": str(Path(elf).resolve()),
+            "backtrace": [f"{f['kind']}: {f.get('function', '?')} ({f.get('source', '?')}) +0x{f['offset']:x}" for f in mine]}
+
+
+def cmd_symbolize(cfg, args):
+    text = Path(args.report).read_text(encoding="utf-8", errors="replace")
+    crash = parse_crash(text)
+    sym = symbolize(crash, Path(args.elf) if args.elf else None, args.module)
+    return {"ok": sym.get("symbolized", False), **{k: crash.get(k) for k in ("result", "process", "program_id", "exception")}, **sym}
+
+
+def collect_crash(cfg, before: set, run_dir: Path, elf) -> dict:
+    """New crash reports since `before`: fetched into run_dir and symbolized. None when there is none."""
+    with Conn(cfg["host"], cfg["port"], timeout=20) as c:
+        new = [n for n in list_crash_reports(c) if n not in before]
+        if not new:
+            return None
+        name = new[0]
+        data = remote_get(c, f"atmosphere/crash_reports/{name}")
+    f = run_dir / name
+    f.write_bytes(data)
+    crash = parse_crash(data.decode("utf-8", errors="replace"))
+    out = {"report": str(f.resolve()), "count": len(new), **{k: crash.get(k) for k in ("result", "process", "program_id", "exception")}}
+    out.update(symbolize(crash, elf))
+    return out
+
+
+# ---------------------------------------------------------------- 0.5.0: telemetry (perfStat: clocks / temps / battery; no capture)
+
+PERF_COLS = ("t", "cpu_mhz", "gpu_mhz", "emc_mhz", "soc_c", "pcb_c", "batt_ma", "batt_avg_ma", "batt_mv", "battery", "charger",
+             "perf", "title", "sample_us")
+
+
+def perf_sample(c) -> dict:
+    if not kit_at_least(c, (0, 5, 0)):
+        raise SwkitError("perfStat needs nx-autodev 0.5.0+ (swkit install-sysmodule ... --reboot)", EXIT_REFUSED)
+    ln = c.query("perfStat", timeout=5)
+    if not ln.startswith("PERF"):
+        raise SwkitError(f"perfStat: {ln or 'no reply'} (needs nx-autodev 0.5.0+)", EXIT_REFUSED)
+    kv = parse_kv(ln)
+    mc = lambda v: round(v / 1000, 1) if isinstance(v, int) and v > -100000 else None
+    return {"cpu_mhz": kv.get("cpu_hz", 0) // 1000000, "gpu_mhz": kv.get("gpu_hz", 0) // 1000000, "emc_mhz": kv.get("emc_hz", 0) // 1000000,
+            "soc_c": mc(kv.get("soc_mc")), "pcb_c": mc(kv.get("pcb_mc")), "batt_ma": kv.get("batt_ma"), "batt_avg_ma": kv.get("batt_avg_ma"),
+            "batt_mv": kv.get("batt_mv"), "battery": kv.get("battery"), "charger": kv.get("charger"), "perf": kv.get("perf"),
+            "title": str(kv.get("title", "")), "launches": kv.get("launches"), "sample_us": kv.get("us")}
+
+
+class PerfLog:
+    """Telemetry samples into a CSV plus a min/avg/max summary. One connection, reopened after an error."""
+
+    def __init__(self, cfg, path: Path):
+        self.cfg, self.path, self.rows, self.conn, self.t0 = cfg, path, [], None, time.monotonic()
+        self.f = open(path, "w", encoding="utf-8", newline="")
+        self.f.write(",".join(PERF_COLS) + "\n")
+
+    def sample(self):
+        try:
+            if self.conn is None:
+                self.conn = Conn(self.cfg["host"], self.cfg["port"], timeout=10)
+            s = perf_sample(self.conn)
+        except SwkitError as e:
+            if self.conn:
+                self.conn.close()
+            self.conn = None
+            if e.code == EXIT_REFUSED:
+                raise
+            return None
+        s["t"] = round(time.monotonic() - self.t0, 2)
+        self.rows.append(s)
+        self.f.write(",".join("" if s.get(k) is None else str(s.get(k)) for k in PERF_COLS) + "\n")
+        self.f.flush()
+        return s
+
+    def close(self):
+        if self.conn:
+            self.conn.close()
+        self.f.close()
+
+    def summary(self) -> dict:
+        out = {"samples": len(self.rows), "csv": str(self.path.resolve())}
+        for k in ("cpu_mhz", "gpu_mhz", "emc_mhz", "soc_c", "pcb_c", "batt_ma", "sample_us"):
+            v = [r[k] for r in self.rows if isinstance(r.get(k), (int, float))]
+            if v:
+                out[k] = {"min": min(v), "avg": round(sum(v) / len(v), 1), "max": max(v)}
+        return out
+
+
+def cmd_perf(cfg, args):
+    out = Path(args.out or (state_dir() / "perf" / f"perf-{cfg['name']}-{datetime.now():%Y%m%d-%H%M%S}.csv"))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pl = PerfLog(cfg, out)
+    try:
+        t_end = time.monotonic() + args.duration
+        while True:
+            t = time.monotonic()
+            pl.sample()
+            if t + args.every > t_end:
+                break
+            time.sleep(max(0.0, args.every - (time.monotonic() - t)))
+    finally:
+        pl.close()
+    s = pl.summary()
+    return {"ok": s["samples"] > 0, "every_s": args.every, **s, "last": pl.rows[-1] if pl.rows else None}
+
+
+# ---------------------------------------------------------------- 0.5.0: wake, doctor
+
+def cmd_wake(cfg, args):
+    """Wake a dark console with HOME (it often needs 2-4 presses), optionally unlock Start / Screen Lock to HOME."""
+    check_alert(cfg, args)
+    check_lease(cfg, args)
+    hist = []
+    with Conn(cfg["host"], cfg["port"], timeout=20) as c:
+        st = classify(*grab_grid(c))
+        hist.append(st["screen"])
+        if st["screen"] == "error":   # crash dialog: A closes it (HOME would just leave it waiting)
+            st = dismiss_error(c)
+            hist.append(st["screen"])
+        tries = 0
+        while st["screen"] == "dark" and tries < args.tries:
+            press(c, "HOME")
+            tries += 1
+            time.sleep(3.5)
+            st = classify(*grab_grid(c))
+            hist.append(st["screen"])
+        if args.unlock:
+            for _ in range(4):
+                if st["screen"] == "start":
+                    press(c, "ZR")
+                elif st["screen"] == "lock3":
+                    press(c, "ZR", times=3, gap_ms=300)
+                else:
+                    break
+                time.sleep(1.2)
+                st = classify(*grab_grid(c))
+                hist.append(st["screen"])
+    awake = st["screen"] != "dark"
+    if not awake:
+        raise SwkitError(f"still dark after {tries} HOME presses (asleep without Wi-Fi, or display off)", EXIT_TIMEOUT, history=hist)
+    return {"ok": True, "home_presses": tries, "history": hist, **st}
+
+
+def local_ip_for(host) -> str:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect((socket.gethostbyname(host), 9))   # no packet is sent; picks the interface that routes to the console
+        return s.getsockname()[0]
+    finally:
+        s.close()
+
+
+def cmd_doctor(cfg, args):
+    """One report of everything that breaks unattended use: console settings, sysmodule, reboot setup, PC tools, firewall."""
+    checks = []
+    k050 = False
+
+    def add(name, status, detail, fix=None):
+        checks.append({"check": name, "status": status, "detail": detail, **({"fix": fix} if fix else {})})
+
+    try:
+        c = Conn(cfg["host"], cfg["port"], timeout=10)
+    except SwkitError as e:
+        add("reachable", "fail", str(e), "console asleep / off / other network; Auto-Sleep Never, fixed IP")
+        return {"ok": False, "checks": checks}
+    with c:
+        cp = caps(c)
+        add("reachable", "ok", f"{cfg['host']}:{cfg['port']} sys-botbase {cp['version']}")
+        if not cp["kit"]:
+            add("sysmodule", "fail", "stock sys-botbase (no files / reboot / screen grid)", "copy sd/ from nx-autodev and reboot")
+            return {"ok": False, "checks": checks}
+        kv = str(cp.get("kit_version") or "?")
+        add("sysmodule", "ok" if kit_at_least(c, (0, 5, 0)) else "warn", f"nx-autodev {kv}",
+            None if kit_at_least(c, (0, 5, 0)) else f"swkit install-sysmodule sd/atmosphere/contents/{SYSBOTBASE_TID}/exefs.nsp --reboot")
+        add("access token", "ok" if cp.get("auth") else "info", "set" if cp.get("auth") else "none (open to the LAN)",
+            None if cp.get("auth") else "optional: config/nx-autodev/token (README Security)")
+        si = parse_kv(c.query("sysinfo", timeout=5))
+        add("firmware", "ok", f"HOS {si.get('fw')} / AMS {si.get('ams')} / {si.get('hw')}")
+        if si.get("charger") in (0, "0"):
+            add("power", "warn", f"battery {si.get('battery')} %, not charging", "connect the charger for long sessions")
+        else:
+            add("power", "ok", f"battery {si.get('battery')} %, charger {si.get('charger')}")
+        k050 = kit_at_least(c, (0, 5, 0))   # older builds don't answer unknown commands: never send them
+        ck = c.query("sysCheck", timeout=5) if k050 else ""
+        if ck.startswith("CHECK"):
+            k = parse_kv(ck)
+            hs, cs = k.get("sleep_handheld"), k.get("sleep_console")
+            add("auto-sleep (handheld)", "ok" if hs == 5 else "fail", "Never" if hs == 5 else f"plan {hs} (sleep drops Wi-Fi)",
+                None if hs == 5 else "System Settings > Sleep Mode > Auto-Sleep (handheld): Never")
+            add("auto-sleep (docked)", "ok" if isinstance(cs, int) and cs >= 5 else "warn", "Never" if cs == 5 else f"plan {cs}",
+                None if isinstance(cs, int) and cs >= 5 else "System Settings > Sleep Mode > Auto-Sleep (TV): Never")
+            add("screen lock", "info", "on (handled: unlock presses ZR x3)" if k.get("screen_lock") == 1 else "off")
+            add("theme", "info", {0: "Basic White", 1: "Basic Black"}.get(k.get("theme"), f"id {k.get('theme')}"))
+            free = k.get("sd_free", -1)
+            if isinstance(free, int) and free >= 0:
+                gb = free / 1e9
+                add("sd free", "ok" if gb >= 2 else "warn", f"{gb:.1f} GB free of {k.get('sd_total', 0) / 1e9:.0f} GB",
+                    None if gb >= 2 else "free some space on the SD card")
+            n = k.get("launches", 0)
+            add("launches since boot", "ok" if n < args.launch_warn else "warn", str(n),
+                None if n < args.launch_warn else "R+A launches start failing after ~80-180 on HOS 22.x: swkit reboot (or run --reboot-after N)")
+        else:
+            add("console settings", "warn", "sysCheck not available (needs nx-autodev 0.5.0+)")
+        if kit_at_least(c, (0, 4, 2)):
+            c.send("bootInfo")
+            lines = []
+            while True:
+                ln = c.line(timeout=10)
+                lines.append(ln)
+                if ln.startswith("END") or ln.startswith("ERR"):
+                    break
+            plan = plan_reboot(parse_boot_info(lines), cfg.get("reboot_entry"), cfg.get("reboot_list", 0) or 0, cfg.get("kipmatch", ""))
+            if plan["question"] or not plan["chain_ok"]:
+                add("remote reboot", "warn", plan["question"] or "; ".join(plan["warnings"]), "swkit setup (README First-time setup)")
+            else:
+                add("remote reboot", "ok", f"entry {plan['recommended']['entry']} ({plan['recommended'].get('why', 'configured')})")
+        tid = title_id(c)
+    add("alert file", "fail" if alert_path(cfg).exists() else "ok", "present: a recovery failed earlier" if alert_path(cfg).exists() else "none",
+        "look at the frames it names, then swkit alert --clear" if alert_path(cfg).exists() else None)
+    lease = read_lease(cfg)
+    add("lease", "info", f"held by {lease.get('owner')} until {lease.get('expires')}" if lease and lease.get("active") else "free")
+    add("running title", "info", tid or "none")
+    try:
+        nx = find_nxlink()
+        add("nxlink", "ok", " ".join(nx))
+    except SwkitError as e:
+        add("nxlink", "warn", str(e), "install devkitPro switch-tools (needed by swkit run)")
+    if args.no_net:
+        add("app output path", "info", "skipped (--no-net)")
+    elif not k050:
+        add("app output path", "info", "skipped (netTest needs nx-autodev 0.5.0+)")
+    else:
+        ok, info = ensure_mux()
+        if not ok:
+            add("app output path", "fail", info, "stop the other program on TCP 28771 (an old nxlink -s?)")
+        else:
+            pc = local_ip_for(cfg["host"])
+            ip = socket.gethostbyname(cfg["host"])
+            logf = state_dir() / "nxmux" / f"doctor-{ip}.log"
+            logf.write_bytes(b"")
+            target, closed = mux_dir() / f"{ip}.target", mux_dir() / f"{ip}.closed"
+            closed.unlink(missing_ok=True)
+            target.write_text(str(logf.resolve()), encoding="utf-8")
+            word = f"d{int(time.time())}"
+            r, got = "", False
+            try:
+                with Conn(cfg["host"], cfg["port"], timeout=10) as c:
+                    r = c.query(f"netTest {pc} {mux_port()} {word}", timeout=8)
+                got = False
+                for _ in range(20):
+                    if word in logf.read_text(encoding="utf-8", errors="replace"):
+                        got = True
+                        break
+                    time.sleep(0.2)
+            finally:
+                if target.exists() and target.read_text(encoding="utf-8-sig").strip() == str(logf.resolve()):
+                    target.unlink()
+            if got:
+                add("app output path", "ok", f"console -> {pc}:{mux_port()} reaches the PC (nxlink stdio will arrive)")
+            elif r.startswith("OK"):
+                add("app output path", "fail", f"console connected to {pc}:{mux_port()} but nothing arrived", "check mux.log in the state folder")
+            else:
+                add("app output path", "fail", f"console cannot reach {pc}:{mux_port()}: {r}",
+                    "allow Python inbound TCP 28771 on private networks in the PC firewall")
+    bad = [x for x in checks if x["status"] == "fail"]
+    return {"ok": not bad, "fail": len(bad), "warn": sum(1 for x in checks if x["status"] == "warn"), "checks": checks}
+
+
+# ---------------------------------------------------------------- 0.5.0: input macros
+
+_NPAD_BITS = [("A", 0), ("B", 1), ("X", 2), ("Y", 3), ("LSTICK", 4), ("RSTICK", 5), ("L", 6), ("R", 7), ("ZL", 8), ("ZR", 9),
+              ("PLUS", 10), ("MINUS", 11), ("DLEFT", 12), ("DUP", 13), ("DRIGHT", 14), ("DDOWN", 15)]
+
+
+def macro_play(cfg, path: Path, speed=1.0, dry=False) -> dict:
+    """Run a macro file. Lines (one per step, '#' comments):
+       press B [hold_ms] | down B | up B | stick LEFT|RIGHT x y [ms] | touch x y | wait seconds | shot file.jpg | screen CLASS [timeout]
+    Timing is scheduled against one clock (no drift); network jitter is typically a few ms."""
+    steps = []
+    for no, raw in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        ln = raw.split("#", 1)[0].strip()
+        if not ln:
+            continue
+        p = ln.split()
+        op = p[0].lower()
+        try:
+            if op in ("press", "down", "up"):
+                if p[1].upper() not in BUTTONS:
+                    raise ValueError(f"unknown button {p[1]}")
+                steps.append((op, p[1].upper(), int(p[2]) if len(p) > 2 else 0))
+            elif op == "stick":
+                steps.append((op, p[1].upper(), int(p[2]), int(p[3]), int(p[4]) if len(p) > 4 else -1))
+            elif op == "touch":
+                steps.append((op, int(p[1]), int(p[2])))
+            elif op == "wait":
+                steps.append((op, float(p[1])))
+            elif op == "shot":
+                steps.append((op, p[1]))
+            elif op == "screen":
+                steps.append((op, p[1].lower(), float(p[2]) if len(p) > 2 else 10.0))
+            else:
+                raise ValueError(f"unknown step {op}")
+        except (IndexError, ValueError) as e:
+            raise SwkitError(f"{path}:{no}: {e}: {raw.strip()}", EXIT_USAGE)
+    if dry:
+        return {"steps": len(steps), "played": 0}
+    held, done, t0 = set(), 0, time.perf_counter()
+    due = 0.0
+    with Conn(cfg["host"], cfg["port"], timeout=20) as c:
+        try:
+            for st in steps:
+                op = st[0]
+                if op == "wait":
+                    due += st[1] / speed
+                    d = t0 + due - time.perf_counter()
+                    if d > 0:
+                        time.sleep(d)
+                elif op == "press":
+                    if st[2]:
+                        c.send(f"press {st[1]}")
+                        time.sleep(st[2] / 1000 / speed)
+                        c.send(f"release {st[1]}")
+                        due += st[2] / 1000 / speed
+                    else:
+                        c.send(f"click {st[1]}")
+                elif op == "down":
+                    c.send(f"press {st[1]}")
+                    held.add(st[1])
+                elif op == "up":
+                    c.send(f"release {st[1]}")
+                    held.discard(st[1])
+                elif op == "stick":
+                    c.send(f"setStick {st[1]} {st[2]} {st[3]}")
+                    if st[4] >= 0:
+                        time.sleep(st[4] / 1000 / speed)
+                        c.send(f"setStick {st[1]} 0 0")
+                        due += st[4] / 1000 / speed
+                elif op == "touch":
+                    c.send(f"touch {st[1]} {st[2]}")
+                elif op == "shot":
+                    Path(st[1]).parent.mkdir(parents=True, exist_ok=True)
+                    Path(st[1]).write_bytes(grab_jpeg(c))
+                elif op == "screen":
+                    t_end = time.monotonic() + st[2]
+                    while classify(*grab_grid(c))["screen"] != st[1]:
+                        if time.monotonic() > t_end:
+                            raise SwkitError(f"macro: screen {st[1]} not reached within {st[2]} s (step {done + 1})", EXIT_TIMEOUT, played=done)
+                        time.sleep(0.3)
+                    due = time.perf_counter() - t0
+                done += 1
+        finally:
+            for b in held:   # never leave a button held
+                c.send(f"release {b}")
+            c.send("setStick LEFT 0 0")
+            c.send("setStick RIGHT 0 0")
+    return {"steps": len(steps), "played": done, "s": round(time.perf_counter() - t0, 2)}
+
+
+def macro_record(cfg, path: Path, duration: float, hz: float = 30.0, deadzone: int = 3000) -> dict:
+    """Record the console's physical controller (handheld / players 1-8) into a macro file by polling inputState."""
+    lines = [f"# recorded {datetime.now().isoformat(timespec='seconds')} from {cfg['name']} at {hz:g} Hz"]
+    prev_b, prev_l, prev_r = 0, (0, 0), (0, 0)
+    t_last = t0 = time.perf_counter()
+    n = 0
+    q = lambda v: 0 if abs(v) < deadzone else int(round(v / 1024.0) * 1024) if abs(v) < 32000 else (32767 if v > 0 else -32767)
+    with Conn(cfg["host"], cfg["port"], timeout=10) as c:
+        if not kit_at_least(c, (0, 5, 0)):
+            raise SwkitError("macro record needs nx-autodev 0.5.0+ (inputState)", EXIT_REFUSED)
+        while time.perf_counter() - t0 < duration:
+            t = time.perf_counter()
+            ln = c.query("inputState", timeout=5)
+            if not ln.startswith("INPUT"):
+                raise SwkitError(f"inputState: {ln} (needs nx-autodev 0.5.0+)", EXIT_REFUSED)
+            kv = parse_kv(ln)
+            b = int(str(kv.get("buttons", "0x0")), 16)
+            seen = int(str(kv.get("seen", "0x0")), 16)   # 0.5.0 sysmodule: buttons in hid's sample ring since the last poll
+            ls, rs = (q(kv.get("lx", 0)), q(kv.get("ly", 0))), (q(kv.get("rx", 0)), q(kv.get("ry", 0)))
+            ev = []
+            for name, bit in _NPAD_BITS:
+                if (b ^ prev_b) >> bit & 1:
+                    ev.append(f"{'down' if b >> bit & 1 else 'up'} {name}")
+                elif (seen & ~b & ~prev_b) >> bit & 1:   # pressed and released between two polls
+                    ev.append(f"press {name} 50")
+            if ls != prev_l:
+                ev.append(f"stick LEFT {ls[0]} {ls[1]}")
+            if rs != prev_r:
+                ev.append(f"stick RIGHT {rs[0]} {rs[1]}")
+            if ev:
+                lines.append(f"wait {t - t_last:.3f}")
+                lines.extend(ev)
+                t_last = t
+                n += len(ev)
+            prev_b, prev_l, prev_r = b, ls, rs
+            time.sleep(max(0.0, 1.0 / hz - (time.perf_counter() - t)))
+    for name, bit in _NPAD_BITS:   # close anything still held
+        if prev_b >> bit & 1:
+            lines.append(f"up {name}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"file": str(path.resolve()), "events": n, "s": round(time.perf_counter() - t0, 1)}
+
+
+def cmd_macro(cfg, args):
+    check_alert(cfg, args)
+    if args.action == "record":
+        return {"ok": True, **macro_record(cfg, Path(args.file), args.duration, args.hz)}
+    check_lease(cfg, args)
+    return {"ok": True, **macro_play(cfg, Path(args.file), args.speed, args.dry)}
+
 
 def build_parser():
     ap = argparse.ArgumentParser(prog="swkit", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1780,8 +2345,33 @@ def build_parser():
                    help="mux (default): shared PC-wide listener, safe with several consoles/sessions; direct: nxlink's own server")
     p.add_argument("--no-stdio", action="store_true", help="same as --stdio none")
     p.add_argument("--out", help="run folder (log, screenshots)")
+    p.add_argument("--perf-every", type=float, default=0, help="telemetry sample every N s into perf.csv (clocks / temps / battery; no capture)")
+    p.add_argument("--elf", help="symbols for crash backtraces (default: the .elf next to the .nro)")
+    p.add_argument("--no-crash", action="store_true", help="don't look for Atmosphere crash reports after the run")
+    p.add_argument("--reboot-after", type=int, default=0, metavar="N", help="reboot first when the console has N+ launches since boot")
     p = sp.add_parser("mux", help="PC-wide nxlink stdio listener used by `run`: status | start | stop")
     p.add_argument("action", nargs="?", default="status", choices=("status", "start", "stop"))
+    p = sp.add_parser("perf", help="telemetry: CPU/GPU/EMC clocks, SoC/PCB temperature, battery current (0.5.0+; no capture)")
+    p.add_argument("--every", type=float, default=1.0)
+    p.add_argument("--duration", type=float, default=10.0)
+    p.add_argument("--out", help="CSV file (default: <state>/perf/...)")
+    p = sp.add_parser("doctor", help="check everything that breaks unattended use (console settings, reboot setup, firewall)")
+    p.add_argument("--no-net", action="store_true", help="skip the console -> PC connection test")
+    p.add_argument("--launch-warn", type=int, default=60)
+    p = sp.add_parser("wake", help="wake a dark console with HOME (retries), --unlock also clears Start / Screen Lock")
+    p.add_argument("--tries", type=int, default=4)
+    p.add_argument("--unlock", action="store_true")
+    p = sp.add_parser("symbolize", help="backtrace of an Atmosphere crash report with addr2line")
+    p.add_argument("report")
+    p.add_argument("--elf", required=True)
+    p.add_argument("--module", help="module name in the report (default: the module of PC)")
+    p = sp.add_parser("macro", help="play / record timed input sequences (record: 0.5.0+, physical controller)")
+    p.add_argument("action", choices=("play", "record"))
+    p.add_argument("file")
+    p.add_argument("--speed", type=float, default=1.0)
+    p.add_argument("--dry", action="store_true", help="play: parse only")
+    p.add_argument("--duration", type=float, default=30.0, help="record: seconds")
+    p.add_argument("--hz", type=float, default=30.0, help="record: polls per second")
     sp.add_parser("close", help="close the running title (HOME, X, verified close dialog, A)")
     p = sp.add_parser("launch", help="launch the HOME tile on the console (0.4.1+): verifies HOME + tile, R held + A -> hbmenu")
     p.add_argument("--tile", type=int, help="tile index 0-5 (default: consoles.json 'tile', else 0)")
@@ -1800,15 +2390,60 @@ COMMANDS = {
     "hash": cmd_hash, "wait": cmd_wait, "press": cmd_press, "stick": cmd_stick, "touch": cmd_touch, "ls": cmd_ls,
     "get": cmd_get, "put": cmd_put, "sync": cmd_sync, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
     "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "setup": cmd_setup, "install-sysmodule": cmd_install,
-    "bench": cmd_bench, "mux": cmd_mux,
+    "bench": cmd_bench, "mux": cmd_mux, "perf": cmd_perf, "doctor": cmd_doctor, "wake": cmd_wake, "symbolize": cmd_symbolize,
+    "macro": cmd_macro,
 }
+NO_CONSOLE = ("mux", "symbolize")
+
+
+def fan_out(argv, names, cmd):
+    """--console a,b: the same command on every console in parallel (one child process each); one JSON with all results.
+    --out DIR becomes DIR/<name> per console."""
+    import threading
+    results, codes = {}, {}
+
+    def one(name):
+        a, i = [], 0
+        while i < len(argv):
+            x = argv[i]
+            if x == "--console":
+                a += ["--console", name]
+                i += 2
+                continue
+            if x.startswith("--console="):
+                a.append(f"--console={name}")
+            elif x == "--out" and i + 1 < len(argv):
+                a += ["--out", str(Path(argv[i + 1]) / name)]
+                i += 2
+                continue
+            else:
+                a.append(x)
+            i += 1
+        p = subprocess.run([sys.executable, str(Path(__file__).resolve())] + a, capture_output=True, text=True)
+        try:
+            results[name] = json.loads(p.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            results[name] = {"ok": False, "error": (p.stderr or p.stdout)[-500:]}
+        codes[name] = p.returncode
+
+    th = [threading.Thread(target=one, args=(n,)) for n in names]
+    for t in th:
+        t.start()
+    for t in th:
+        t.join()
+    ok = all(c == 0 for c in codes.values())
+    print(json.dumps({"ok": ok, "cmd": cmd, "consoles": names, "codes": codes, "results": results}, default=str))
+    return EXIT_OK if ok else max(codes.values())
 
 
 def main(argv=None):
     ap = build_parser()
+    argv = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(argv)
+    if args.console and "," in args.console and args.cmd not in NO_CONSOLE:
+        return fan_out(argv, [n.strip() for n in args.console.split(",") if n.strip()], args.cmd)
     try:
-        cfg = {"name": None} if args.cmd == "mux" else resolve_console(args)   # mux is PC-wide, no console
+        cfg = {"name": None} if args.cmd in NO_CONSOLE else resolve_console(args)   # PC-only commands need no console
         global _TOKEN
         _TOKEN = args.token or os.environ.get("SWITCH_TOKEN") or cfg.get("token") or None
         out = COMMANDS[args.cmd](cfg, args)

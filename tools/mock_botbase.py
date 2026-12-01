@@ -13,6 +13,7 @@ Input commands are accepted silently. Every received line is echoed to stderr.
 import argparse
 import hashlib
 import os
+import socket
 import socketserver
 import sys
 import tempfile
@@ -45,6 +46,9 @@ class State:
     boot = ["BOOT hw=mariko mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
             "ENTRY list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW (sysMMC)"]   # bootInfo reply (tests)
     inputs = []
+    launches = 3          # 0.5.0 launch counter (perfStat / sysCheck / sysinfo)
+    sleep_handheld = 5    # 5 = Never
+    input_seq = []        # inputState replies: (buttons, lx, ly[, seen]) per poll
 
 
 def _grid():
@@ -138,14 +142,16 @@ class Handler(socketserver.StreamRequestHandler):
                 reply(" ".join(out))
             elif cmd == "sysinfo":
                 reply("SYSINFO fw=22.5.0 ams=1.10.0 hw=mariko uptime=%d battery=100 charger=1 perf=0 temp_mc=40000 "
-                      "heap_free=70000 heap_used=1270000 title=%s" % (int(time.time() - T0 + 600), (State.title or "0" * 16).lower()))
+                      "heap_free=70000 heap_used=1270000 title=%s launches=%d"
+                      % (int(time.time() - T0 + 600), (State.title or "0" * 16).lower(), State.launches))
             elif cmd == "rebootCaps":
-                reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%d kit=0.4.2 auth=%d memory=0"
+                reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%d kit=0.5.0 auth=%d memory=0"
                       % (int(time.time() - T0 + 600), 1 if State.token else 0))
             elif cmd == "screenClass":
                 import swkit
                 st = swkit.classify(*_grid())
-                cls = {"dark": "black", "start": "start", "home": "home", "dialog": "dialog"}.get(st["screen"], "other")
+                cls = {"dark": "black", "start": "start", "home": "home", "dialog": "dialog", "picker": "picker",
+                       "lock3": "lock3"}.get(st["screen"], "other")
                 reply("CLASS %s tile=%d" % (cls, -1 if st["tile"] is None else st["tile"]))
             elif cmd == "launchTile":
                 import swkit
@@ -166,6 +172,23 @@ class Handler(socketserver.StreamRequestHandler):
                 reply("END %d" % sum(1 for x in State.boot if x.startswith("ENTRY")))
             elif cmd == "pixelDiag":
                 reply("pixelDiag reserved=1 calls=0 (mock)")
+            elif cmd == "perfStat":   # 0.5.0
+                reply("PERF cpu_hz=1020000000 gpu_hz=768000000 emc_hz=1600000000 soc_mc=41500 pcb_mc=38250 battery=100 charger=1 "
+                      "batt_ma=-850 batt_avg_ma=-830 batt_mv=4100 fuel_gauge=1 perf=0 launches=%d title=%s uptime=%d us=5800"
+                      % (State.launches, (State.title or "0" * 16).lower(), int(time.time() - T0 + 600)))
+            elif cmd == "sysCheck":
+                reply("CHECK sleep_handheld=%d sleep_console=5 screen_lock=1 theme=0 sd_free=50000000000 sd_total=128000000000 "
+                      "launches=%d uptime=%d" % (State.sleep_handheld, State.launches, int(time.time() - T0 + 600)))
+            elif cmd == "netTest":   # really connects, like the sysmodule (tests the PC's listener)
+                try:
+                    with socket.create_connection((a[0], int(a[1])), timeout=3) as s2:
+                        s2.sendall(("nx-autodev netTest %s\n" % (a[2] if len(a) > 2 else "-")).encode())
+                    reply("OK connected ms=1 sent=1")
+                except OSError as e:
+                    reply("ERR connect errno=%s ms=1" % getattr(e, "errno", "?"))
+            elif cmd == "inputState":
+                b, lx, ly, *seen = State.input_seq.pop(0) if State.input_seq else (0, 0, 0)
+                reply("INPUT buttons=0x%x seen=0x%x lx=%d ly=%d rx=0 ry=0" % (b, b | (seen[0] if seen else 0), lx, ly))
             elif cmd == "rebootTo":
                 if "dry" in a:
                     reply("[reboot] GUARD ok (mock)")

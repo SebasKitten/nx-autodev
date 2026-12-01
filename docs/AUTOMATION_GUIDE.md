@@ -64,7 +64,8 @@ Screen classes (from the 160×90 block-colour grid). `home`, `start` and `dialog
 | `start` | "Press A" lock screen after boot / wake |
 | `lock3` | Screen Lock: "press the same button three times" (measured on a Mariko, Basic White and Basic Black; the sysmodule detects it too) |
 | `picker` | "Who is using the software?" (both themes; the sysmodule detects it too) |
-| `dark` | black / very dark (display off, loading, crash) |
+| `error` | "The software was closed because an error occurred." (black in both themes, cyan OK button); A closes it |
+| `dark` | black / very dark (display off, loading) |
 | `other` | a game / your app / anything else |
 
 For your own app's screens use `grid`, `pixel`, `hash` and `wait --hash H --max-dist N` against reference hashes you record once.
@@ -78,8 +79,11 @@ Timing (Erista, Wi-Fi): command 10 ms, `screen` ~60 ms, `shot` ~65 ms. With stoc
    - checks the screen: hbmenu → use it; HOME with the launch tile selected → `launchTile` on the console (0.4.1+: tile verified, R held, A, A on the picker) or `R`+`A` from the PC on older builds (title override, full memory), waits for hbmenu, handles the profile picker with R+A; anything else → exit 5 (no blind navigation). `--close` closes a running title first (verified dialog).
    - `Y` → NetLoader dialog verified → `nxlink -a <ip> -s app.nro args...`.
    - writes `stdio.log` + timed screenshots to the run folder; stops when nxlink exits or at `--timeout` (`--timeout-ok` for long runs).
-3. Watch / drive the app with `screen`, `press`, `stick`, `touch`, `wait`.
+3. Watch / drive the app with `screen`, `press`, `stick`, `touch`, `wait`, or a fixed sequence with `swkit macro play`.
 4. Your app exits itself, or `swkit close`.
+5. If it crashed: the run result has `crash` (report file, exception, symbolized `backtrace`), exit 1; the crash dialog is closed.
+
+Run options for longer work: `--perf-every 1` (perf.csv with clocks / temps / battery; overhead measured within noise, README "Telemetry"), `--reboot-after N` (reboot first when N+ launches since boot), `--console a,b` (same run on several consoles, one combined JSON).
 
 Notes:
 - Port 28771 (nxlink stdio) is fixed in libnx, so `swkit run` uses one shared PC-wide listener (`tools/nxmux.py`, `--stdio mux`, default). It routes each console's output by IP into that run's `stdio.log`; nxlink's own output goes to `nxlink.log` (its "Only one usage of each socket address" line is expected there). The run ends when the app closes its stdio connection, or at `--timeout`. `mux_note` in the result = the port was held by another program (e.g. an old-style `nxlink -s`), so output was not captured. Windows firewall: allow Python inbound (private network).
@@ -92,13 +96,14 @@ Notes:
 |---|---|
 | `info` fails | console asleep / off / Wi-Fi down: wait; persistent → human |
 | `info` ok, `shot` fails ("pixelPeek returned no JPEG") | `swkit recover` (PLUS, B, B, HOME; HOME only if a title runs) |
-| `dialog` after your app vanished ("The software was closed...") | `swkit crashes --fetch crash/`, then `swkit press A` |
+| `error` after your app vanished ("The software was closed...") | `swkit run` handles it (report fetched + symbolized, dialog closed); otherwise `swkit crashes --fetch crash/`, `swkit symbolize REPORT --elf app.elf`, `swkit wake` |
+| `dark` (asleep / display off) | `swkit wake [--unlock]` |
 | Atmosphère fatal screen (`dark`/`other`, red text) | not recoverable remotely: human |
 | R+A launches hang after many launches since boot (~80-180 on HOS 22.x) | `swkit reboot` |
 | `swkit reboot` exit 6 / 7 / 11 / ALERT | human |
 | exit 9 (unreachable) | console asleep / off / Wi-Fi down; persistent → human |
 
-`swkit sysinfo` shows heap / temperature / battery; `swkit bench` measures latency.
+`swkit doctor` checks everything that breaks unattended use in one go; `swkit sysinfo` shows heap / temperature / battery / launches; `swkit perf` logs clocks / temperatures / battery current; `swkit bench` measures latency.
 
 ## 7. Remote reboot
 
@@ -128,7 +133,7 @@ Notes:
 
 ## 11. Session checklist
 
-1. `swkit info`: reachable, `alert` false, lease free → `swkit lease take --tag <run>`.
+1. `swkit doctor` (first session on a console) / `swkit info`: reachable, `alert` false, lease free → `swkit lease take --tag <run>`.
 2. `swkit screen`: where is it?
 3. Get to HOME with the launch tile selected (`swkit close` if a title runs).
 4. `swkit run app.nro --shot-every 10`.

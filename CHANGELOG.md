@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.0 (2026-12-01)
+Development aids. Sysmodule `exefs.nsp` SHA-256 `9136D79713D5BCA500AB72D220DEB8D3701723DC0CCB78538DBE052ACCDACAB0` (Mariko OLED and Erista).
+
+Sysmodule:
+- `perfStat`: clocks, temperatures, battery current / voltage, performance mode, title. `sysCheck`: auto-sleep, Screen Lock, theme, SD space. `netTest`: the console opens a TCP connection to the PC. `inputState`: physical controller state, plus every button in hid's sample history since the previous call.
+- Launch counter: application process changes since boot (polled once per second), in `sysinfo`, `perfStat`, `sysCheck`.
+- `rebootCaps` reports `kit=0.5.0`.
+
+swkit:
+- `doctor`: one pass/fail report covering reachability, sysmodule version, console settings, SD space, launches since boot, the reboot plan, lease, nxlink, and whether the console reaches the PC's stdio port.
+- `run` crash capture: a new Atmosphère crash report is fetched and symbolized with addr2line, the error dialog is closed, and the run exits with code 1 and `crash.backtrace`. `symbolize` does the same for any report.
+- `perf` and `run --perf-every`: telemetry CSV with a min/avg/max summary. Measured overhead is within noise (README "Telemetry").
+- `wake [--unlock]`: wakes the screen with HOME; closes the crash dialog with A.
+- `run --reboot-after N`: reboots first when the console has N or more launches since boot.
+- `macro play|record`: macro files with press / hold / stick / touch / wait / screen check / screenshot steps.
+- `--console a,b`: runs one command on several consoles in parallel and prints one combined JSON.
+- New screen class `error` (the crash dialog) in `classify`; it was reported as `dark` before.
+- `consoles.json` and macro files may start with a UTF-8 BOM (Windows editors).
+- Builds older than 0.5.0 are never sent the new commands (they don't answer unknown commands). `doctor` reports them as `warn`; `perf` and `macro record` refuse.
+- `tools/nxbench`: a load NRO for overhead A/B tests; its `crash` argument crashes on purpose.
+
+Verified on hardware:
+- OLED: `doctor`; crash run (PC → `crash_now main.c:35`, dialog closed, back on HOME); telemetry A/B (7 runs); `wake` on the crash dialog; macro play; macro record of a virtual tap and hold; `run --reboot-after 1` (rebooted to Horizon OC, Screen Lock passed, then ran).
+- OLED + Erista: install of the new build on both; `--console oled,erista run nxbench --perf-every 1`, with stdio from both arriving in parallel through the mux.
+- 68 offline tests pass.
+
 ## 0.4.6 (2026-12-01)
 Sysmodule `exefs.nsp` SHA-256 `474DE60E38C1FFEC6A1C58E446B37F86572A0AC46876917E554C81BA49297ADB` (Mariko OLED and Erista):
 - Screen Lock ("Press the same button three times") is handled. New screen class `lock3` (sysmodule `screenClass` and swkit `classify`; the old PC rule never matched the real screen). The auto-unlock presses ZR ×3, 300 ms apart, on it. Before, it stopped ("past the Start screen") and the console went back to sleep ~10 s later. Measured on the OLED with Screen Lock on: HOME 20.6 s after boot without PC presses (Basic White) and 20.7 s (Basic Black). `swkit reboot` does the same (ZR ×3, up to 3 tries).
