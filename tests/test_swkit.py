@@ -63,14 +63,24 @@ class DecoderTest(unittest.TestCase):
 
 
 class ClassifierTest(unittest.TestCase):
-    def test_home_tile(self):
-        g = grid()
-        paint(g, 107 + 270, 184, 107 + 270 + 256, 191, (0x87, 0xC3, 0xC3))   # cyan outline above tile 1
-        st = swkit.classify(160, 90, bytes(g))
-        self.assertEqual((st["screen"], st["tile"]), ("home", 1))
+    """Real 160x90 grids captured on HOS 22.5 (Basic White and Basic Black themes)."""
+    EXPECT = {
+        "light_start": ("start", None), "dark_start": ("start", None),
+        "light_home_tile0": ("home", 0), "light_home_tile1": ("home", 1), "dark_home_tile0": ("home", 0),
+        "light_home_bar": ("home", None), "light_home_power": ("home", None),
+        "light_settings": ("other", None), "dark_settings": ("other", None), "light_sleep_dialog": ("dialog", None), "dark_sleep_dialog": ("dialog", None),
+    }
 
-    def test_home_no_tile(self):
-        self.assertEqual(swkit.classify(160, 90, bytes(grid()))["tile"], None)
+    def test_real_screens(self):
+        for name, want in self.EXPECT.items():
+            rgb = open(os.path.join(DATA, "screens", name + ".rgb"), "rb").read()
+            st = swkit.classify(160, 90, rgb)
+            self.assertEqual((st["screen"], st["tile"]), want, name)
+
+    def test_start_never_matches_a_dialog(self):
+        # the 0.3.2 sysmodule classified by JPEG size; the Sleep dialog (81 KB) fell into the "start" band
+        rgb = open(os.path.join(DATA, "screens", "light_sleep_dialog.rgb"), "rb").read()
+        self.assertNotEqual(swkit.classify(160, 90, rgb)["screen"], "start")
 
     def test_hbmenu(self):
         g = grid((0xE9, 0xEC, 0xF1))
@@ -82,12 +92,6 @@ class ClassifierTest(unittest.TestCase):
         paint(g, 250, 210, 1030, 510, (0xE9, 0xEC, 0xF1))
         paint(g, 0, 640, 1280, 720, (0x17, 0x5B, 0x72))
         self.assertEqual(swkit.classify(160, 90, bytes(g))["screen"], "dialog")
-
-    def test_start(self):
-        g = grid((0xEB, 0xEB, 0xEB))
-        paint(g, 0, 0, 370, 720, (0x23, 0x23, 0x23))
-        paint(g, 0, 230, 330, 410, (0xA7, 0x07, 0x13))   # red eShop tile in the left column
-        self.assertEqual(swkit.classify(160, 90, bytes(g))["screen"], "start")
 
     def test_dark(self):
         self.assertEqual(swkit.classify(160, 90, bytes(grid((0, 0, 0))))["screen"], "dark")
@@ -263,6 +267,32 @@ class KitOnlyTest(KitTest):
         self.assertNotEqual(rc, 0)
         self.assertIn("lines", r)
 
+    def test_wait_needs_condition(self):
+        rc, r = self.sw("wait", "--timeout", "1")
+        self.assertEqual(rc, swkit.EXIT_USAGE, r)
+
+    def test_read_protected(self):
+        d = os.path.join(self.tmp, "sd", "config", "switch-autodev-kit")
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "token"), "w").write("secret-token")
+        rc, r = self.sw("get", "config/switch-autodev-kit/token", self.tmp)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("protected", r["error"])
+        rc, r = self.sw("get", "config/switch-autodev-kit/token", os.path.join(self.tmp, "tok.txt"), "--force")
+        self.assertEqual(rc, 0, r)
+
+    def test_lease_restored_after_command(self):
+        rc, r = self.sw("lease", "take", "--tag", "manual", "--minutes", "120")
+        self.assertEqual(rc, 0, r)
+        try:
+            self.assertEqual(r["lease"]["tag"], "manual", r)
+            rc, r2 = self.sw("reboot", "--entry", "1", "--dry")
+            self.assertEqual(rc, 0, r2)
+            rc, cur = self.sw("lease", "show")
+            self.assertEqual(cur["lease"]["tag"], "manual", cur)   # the command's short lease did not replace or drop it
+        finally:
+            self.sw("lease", "release")
+
     def test_crashes(self):
         d = os.path.join(self.tmp, "sd", "atmosphere", "crash_reports")
         os.makedirs(d, exist_ok=True)
@@ -291,6 +321,53 @@ class KitOnlyTest(KitTest):
         rc, r = self.sw("bench", "--reps", "2")
         self.assertEqual(rc, 0, r)
         self.assertIn("grid", r["results"])
+
+
+class AuthTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.srv, cls.port = mock_botbase.start_in_thread(sd=os.path.join(cls.tmp, "sd"), token="tok-12345678")
+        os.makedirs(os.path.join(cls.tmp, "sd"), exist_ok=True)
+        cls.env = {"SWITCH_KIT_STATE": os.path.join(cls.tmp, "state"), "SWITCH_OWNER": "tester"}
+        cls.base = ["--host", "127.0.0.1", "--port", str(cls.port)]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        swkit._KIT.clear()
+
+    def test_without_token_is_refused(self):
+        rc, r = run(self.base + ["info"], self.env)
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+        self.assertIn("token", r["error"])
+
+    def test_wrong_token(self):
+        rc, r = run(self.base + ["--token", "nope", "info"], self.env)
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+
+    def test_with_token(self):
+        rc, r = run(self.base + ["--token", "tok-12345678", "sysinfo"], self.env)
+        self.assertEqual(rc, 0, r)
+        rc, r = run(self.base + ["sysinfo"], dict(self.env, SWITCH_TOKEN="tok-12345678"))
+        self.assertEqual(rc, 0, r)
+
+    def test_reboot_authenticates(self):
+        # reboot uses its own raw socket; it failed with "ERR auth required" once a token was active
+        rc, r = run(self.base + ["--token", "tok-12345678", "reboot", "--entry", "1", "--dry"], self.env)
+        self.assertEqual(rc, 0, r)
+        rc, r = run(self.base + ["--token", "nope", "reboot", "--entry", "1", "--dry"], self.env)
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+
+
+class UnreachableTest(unittest.TestCase):
+    def test_exit_code(self):
+        import socket as so
+        s = so.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()   # nothing listens there
+        rc, r = run(["--host", "127.0.0.1", "--port", str(port), "info"], {"SWITCH_KIT_STATE": tempfile.mkdtemp()})
+        self.assertEqual(rc, swkit.EXIT_UNREACHABLE, r)
 
 
 class StockTest(KitTest):

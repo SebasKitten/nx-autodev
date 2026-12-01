@@ -30,7 +30,9 @@ JPEG_1PX = bytes.fromhex(
     "75767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1"
     "e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda0008010100003f00fbfcffd9")
 T0 = time.time()
-PROTECTED = ("atmosphere", "bootloader", "nintendo", "emummc")
+PROTECTED = ("atmosphere/", "bootloader/", "nintendo/", "emummc/", "config/switch-autodev-kit/",
+             "payload.bin", "boot.dat", "boot.ini", "exosphere.ini", "hbmenu.nro")
+READ_PROTECTED = ("nintendo/", "emummc/", "backup/", "config/switch-autodev-kit/")
 
 
 class State:
@@ -38,6 +40,7 @@ class State:
     jpeg = JPEG_1PX
     stock = False
     sd = None
+    token = None
     inputs = []
 
 
@@ -54,13 +57,19 @@ def _safe(rel):
     return os.path.join(State.sd, *rel.split("/"))
 
 
+def _match(rel, lst):
+    r = rel.lower()
+    return any((r.startswith(x) or r == x.rstrip("/")) if x.endswith("/") else r == x for x in lst)
+
+
 def _prot(rel):
-    return rel.split("/")[0].lower() in PROTECTED
+    return _match(rel, PROTECTED)
 
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         pending = []
+        authed = False
 
         def reply(x):
             data = x if isinstance(x, bytes) else x.encode("ascii") + b"\n"
@@ -84,6 +93,20 @@ class Handler(socketserver.StreamRequestHandler):
                 continue
             parts = line.split()
             cmd, a = parts[0], parts[1:]
+            if not State.stock and cmd == "auth":
+                if not State.token:
+                    authed = True
+                    reply("OK no token")
+                elif a == [State.token]:
+                    authed = True
+                    reply("OK")
+                else:
+                    reply("ERR auth (connection closed)")
+                    return
+                continue
+            if not State.stock and State.token and not authed and cmd != "getVersion":
+                reply("ERR auth required")
+                continue
             if cmd == "getVersion":
                 reply("2.5")
             elif cmd == "getTitleID":
@@ -112,7 +135,13 @@ class Handler(socketserver.StreamRequestHandler):
                 reply("SYSINFO fw=22.5.0 ams=1.10.0 hw=mariko uptime=%d battery=100 charger=1 perf=0 temp_mc=40000 "
                       "heap_free=70000 heap_used=1270000 title=%s" % (int(time.time() - T0 + 600), (State.title or "0" * 16).lower()))
             elif cmd == "rebootCaps":
-                reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%d" % int(time.time() - T0 + 600))
+                reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%d kit=0.3.3 auth=%d memory=0"
+                      % (int(time.time() - T0 + 600), 1 if State.token else 0))
+            elif cmd == "screenClass":
+                import swkit
+                st = swkit.classify(*_grid())
+                cls = {"dark": "black", "start": "start", "home": "home", "dialog": "dialog"}.get(st["screen"], "other")
+                reply("CLASS %s tile=%d" % (cls, -1 if st["tile"] is None else st["tile"]))
             elif cmd == "pixelDiag":
                 reply("pixelDiag reserved=1 calls=0 (mock)")
             elif cmd == "rebootTo":
@@ -122,6 +151,9 @@ class Handler(socketserver.StreamRequestHandler):
                 else:
                     reply("[reboot] no reboot (mock refuses real reboots)")
             elif cmd == "fileList":
+                if a and _match(a[0], READ_PROTECTED) and "force" not in a[1:]:
+                    reply("ERR protected path (add force)")
+                    continue
                 p = _safe(a[0]) if a else State.sd
                 if not p or not os.path.isdir(p):
                     reply("ERR cannot open")
@@ -132,6 +164,9 @@ class Handler(socketserver.StreamRequestHandler):
                     reply(("D - %s" % n) if os.path.isdir(fp) else ("F %d %s" % (os.path.getsize(fp), n)))
                 reply("END %d" % len(names))
             elif cmd == "fileGet":
+                if a and _match(a[0], READ_PROTECTED) and "force" not in a[1:]:
+                    reply("ERR protected path (add force)")
+                    continue
                 p = _safe(a[0]) if a else None
                 if not p or not os.path.isfile(p):
                     reply("ERR cannot open")
@@ -181,8 +216,8 @@ class Handler(socketserver.StreamRequestHandler):
                     reply("OK")
 
 
-def configure(title="", jpeg=None, stock=False, sd=None):
-    State.title, State.stock = title, stock
+def configure(title="", jpeg=None, stock=False, sd=None, token=None):
+    State.title, State.stock, State.token = title, stock, token
     State.jpeg = jpeg or JPEG_1PX
     State.sd = sd or tempfile.mkdtemp(prefix="mock-sd-")
     State.inputs = []

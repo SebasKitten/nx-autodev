@@ -3,7 +3,8 @@
     "host": "192.0.2.10",
     "reboot_entry": 0,
     "reboot_list": 0,
-    "tile": 0
+    "tile": 0,
+    "token": ""
   },
   "oled": {
     "host": "192.0.2.11",

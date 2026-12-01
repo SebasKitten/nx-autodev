@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.3 (2026-12-01)
+Remaining review items (docs/REVIEW-2026-12-01.md). Sysmodule (`exefs.nsp` SHA-256 `984C4F69CA802EF2482C888D245A53132DE03130CE1B37D72EA328AA9D554B8D`, tested on Erista with Basic White and Basic Black):
+- Auto-unlock rewritten: screen classified from its layout on the 160×90 grid (start / HOME / dialog / black, theme-independent) instead of JPEG size, run as a state machine in the poll loop (commands keep working during the unlock). Black → HOME click (asleep after boot), start → A, HOME → done; 12–16 s after qlaunch in both themes, no PC presses. 0.3.2's size classifier confirmed the light Sleep dialog in a test; dialogs are now never pressed. New `screenClass` command.
+- Optional access token (`config/switch-autodev-kit/token`, `auth <token>`, constant-time compare; wrong token closes the connection).
+- Memory commands (`peek*`, `poke*`, `pointer*`, `freeze*`) disabled unless `config/switch-autodev-kit/allow_memory` exists; the freeze thread is only created then.
+- Write protection extended to boot files (`payload.bin`, `boot.dat`, `boot.ini`, `exosphere.ini`, `hbmenu.nro`) and `config/switch-autodev-kit/`; `fileList` / `fileGet` of `Nintendo/`, `emummc/`, `backup/`, `config/switch-autodev-kit/` need `force` (`fileHash` answers `-`).
+- Clients: `TCP_NODELAY`, cap of 3 (the least recently active client is dropped, abortive close), 10 min idle drop, failed `accept` drops the oldest client instead of resetting the listener, held buttons / sticks released when their client disconnects, `clickSeq`'s `done` only to its client.
+- `fileGet` sends directly and closes the connection on a read error or short send (no zero-filled data).
+- `rebootCaps` reports `kit=`, `auth=`, `memory=`.
+- Measured limit: the socket pool holds ~6 sockets and keeps a dropped socket until the peer closes it.
+PC:
+- `swkit classify` uses the same theme-independent rules (dark HOME was classified `dark` before, so `reboot` / `run` failed in the dark theme) and detects the Sleep / power dialog in both themes. Fixtures from real grabs in `tests/data/screens/`.
+- `--token` / `SWITCH_TOKEN` / consoles.json `"token"`; `ls` / `get --force`.
+- Feature detection from `rebootCaps` once per console (no 1.5 s probe, no permanent downgrade after one `ERR`); title from `sysinfo` (no debugger attach).
+- Exit codes: 9 unreachable, 11 back but not on HOME (was 7); `run` timeout exits 4 and a failed nxlink is an error; `wait` needs a condition.
+- Leases: mkdir mutex; `run` / `reboot` / `install-sysmodule` restore the caller's own longer lease.
+- Fixes found on the device: `reboot` did not authenticate its raw socket; the back-to-HOME check gave up on the first HOME frame while the tile highlight was still fading in (now 6 s).
+- `consoles.json` git-ignored. 43 offline tests.
+
 ## 0.3.2 (2026-12-01)
 Fixes from the independent review (docs/REVIEW-2026-12-01.md). Sysmodule (`exefs.nsp` SHA-256 `3AB07A37FE9D62179051AC8BBAD5DCBAFF14A2AEDE624DF386CD6947541BE260`, tested on Erista):
 - Heap overflow: a line over 22 KB without a newline overran the line buffer and crashed the sysmodule; the client is now dropped.

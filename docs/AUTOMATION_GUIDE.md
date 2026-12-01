@@ -23,7 +23,8 @@ nxlink stdio server <───── TCP 28771 ───────────
 2. Copy `sd/` to the SD root, reboot. `swkit --host <ip> info` must show `"kit": true`.
 3. System Settings: Sleep Mode → Auto-Sleep **Never** (sleep drops Wi-Fi); keep the console charging. Fixed IP (router DHCP reservation). HOME lock ("press the same button three times") **off** for fully unattended reboots.
 4. Pick one installed game whose HOME tile launches hbmenu via title override (hold R). Keep it on the first tile; put its index in `consoles.json` (`tile`).
-5. `consoles.json` (copy `consoles.example.json`): `host`, `reboot_entry`, `reboot_list`, `kipmatch` (Mariko), `tile`.
+5. `consoles.json` (copy `consoles.example.json`; git-ignored): `host`, `reboot_entry`, `reboot_list`, `kipmatch` (Mariko), `tile`, `token`.
+6. Recommended: an access token. Put 8–64 printable characters in a local file, `swkit put token.txt config/switch-autodev-kit/token --force`, reboot, then pass it as `"token"` in consoles.json or `SWITCH_TOKEN`. Memory peek/poke stay off unless you create `config/switch-autodev-kit/allow_memory`. Details: README "Security".
 
 Other sysmodules: this build was made for HOS 22.x next to an overlay loader, sys-con, MissionControl and a status monitor; stock sys-botbase crashed `am` at boot in that combination.
 
@@ -37,6 +38,7 @@ Other sysmodules: this build was made for HOS 22.x next to an overlay loader, sy
 | `SWITCH_HOST` / `SWITCH_PORT` | console address when no `--console` is given |
 | `SWITCH_CONSOLE` | default console name from consoles.json |
 | `SWITCH_CONSOLES` | path to consoles.json (default: ./consoles.json, ~/.config/switch-autodev-kit/consoles.json) |
+| `SWITCH_TOKEN` | access token when the console has `config/switch-autodev-kit/token` (or `--token`, consoles.json `"token"`) |
 | `SWITCH_OWNER` | lease owner id (default: Claude Code session id, else user@host) |
 | `SWITCH_KIT_STATE` | leases, ALERT files, frames, run folders (default `%LOCALAPPDATA%\switch-autodev-kit` / `~/.local/state/switch-autodev-kit`); point several agents / worktrees at one shared folder |
 | `NXLINK` / `DEVKITPRO` | where `swkit run` finds nxlink |
@@ -52,13 +54,13 @@ swkit wait --change --timeout 5  waits until the screen hash differs by > 6 bits
 swkit shot frame.jpg             full 1280x720 JPEG for a closer look (agents can read it directly)
 ```
 
-Screen classes (from the 160×90 block-colour grid; rules assume the default light HOME theme):
+Screen classes (from the 160×90 block-colour grid). `home`, `start` and `dialog` use layout rules measured with Basic White and Basic Black; the sysmodule uses the same rules (`screenClass`, auto-unlock). The others were measured on the light theme only:
 
 | Class | Meaning |
 |---|---|
 | `home` (+`tile`) | HOME menu; `tile` = index of the selected game tile (cyan outline), or null |
 | `hbmenu` | homebrew menu |
-| `dialog` | dimmed screen with a light box: NetLoader, close-software prompt, error dialogs |
+| `dialog` | dimmed screen with a box: NetLoader, close-software prompt, Sleep prompt, error dialogs |
 | `start` | "Press A" lock screen after boot / wake |
 | `lock3` | "press the same button three times" lock screen (rule not yet verified on hardware) |
 | `picker` | "Who is using the software?" (rule not yet verified on hardware) |
@@ -93,7 +95,8 @@ Notes:
 | `dialog` after your app vanished ("The software was closed...") | `swkit crashes --fetch crash/`, then `swkit press A` |
 | Atmosphère fatal screen (`dark`/`other`, red text) | not recoverable remotely: human |
 | R+A launches hang after many launches since boot (~80-180 on HOS 22.x) | `swkit reboot` |
-| `swkit reboot` exit 7 / ALERT | human |
+| `swkit reboot` exit 6 / 7 / 11 / ALERT | human |
+| exit 9 (unreachable) | console asleep / off / Wi-Fi down; persistent → human |
 
 `swkit sysinfo` shows heap / temperature / battery; `swkit bench` measures latency.
 
@@ -102,13 +105,14 @@ Notes:
 1. `swkit reboot --dry` (with `--entry/--list/--kipmatch` or consoles.json values): read `GUARD ok` and the plan.
 2. `swkit reboot`: refuses if a title runs (`--allow-title` for hbmenu), sends `rebootTo`, confirms by connection loss + uptime reset, then drives to HOME:
    - the sysmodule's auto-unlock presses A on the start screen; the script waits for it, presses A itself only on `start` frames after 8 s, A×3 once on `lock3`, R+A on `picker`, HOME on `dark` (after 25 s, every 20 s, max 5),
-   - success = HOME with the launch tile selected (`--any-home` accepts any tile); otherwise ALERT + exit 7. Frames are kept in `<state>/frames/`.
+   - success = HOME with the launch tile selected (`--any-home` accepts any tile; the tile highlight gets 6 s to appear); otherwise ALERT + exit 11. Frames are kept in `<state>/frames/`. `--no-script-presses` leaves the unlock to the sysmodule (black → HOME click, start → A, HOME → done; 12–16 s after qlaunch).
 3. Erista: entry 0 = plain reboot into hekate's autoboot. Mariko: entry required and must load a kip matching `kipmatch`.
 
 ## 8. Several agents and consoles
 
 - One lease per console (`swkit lease take|release|show`); input commands refuse when another owner holds an active lease (exit 3). Leases expire (default 30 min).
-- `run`, `reboot`, `install-sysmodule` take and release the lease themselves.
+- `run`, `reboot`, `install-sysmodule` take the lease themselves and afterwards restore your own longer lease (or release it).
+- The sysmodule serves at most 3 connections; a 4th drops the least recently active one, and idle connections are dropped after 10 min. A client must close its socket on EOF, or the slot stays allocated on the console.
 - ALERT file per console: input refused until `swkit alert --clear` (humans).
 - Share `SWITCH_KIT_STATE` between agents on one PC so they see each other's leases.
 
