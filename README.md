@@ -10,7 +10,7 @@ It is built for automation: every command returns one machine-readable result. Y
 
 **Quick start**
 1. Download the zip from [Releases](https://github.com/SebasKitten/nx-autodev/releases), copy its `atmosphere/` folder to the root of your SD card and reboot the Switch.
-2. Get the PC tool: clone this repository (Python 3.8+, nothing to install).
+2. Get the PC tool: `git clone https://github.com/SebasKitten/nx-autodev`, or give your AI agent this repository's URL (Python 3.8+, nothing to install).
 3. `python tools/swkit.py --host <switch-ip> setup --save myswitch`, then `python tools/swkit.py --console myswitch doctor`.
 4. Use it: `... screen`, `... shot frame.jpg`, `... run myapp.nro`.
 
