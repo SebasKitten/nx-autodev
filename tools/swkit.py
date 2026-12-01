@@ -745,7 +745,7 @@ def cmd_touch(cfg, args):
 
 def cmd_ls(cfg, args):
     with Conn(cfg["host"], cfg["port"]) as c:
-        c.send(f"fileList {args.path}" if args.path else "fileList")
+        c.send(f"fileList {sd_path(args.path)}" if args.path else "fileList")
         entries = []
         while True:
             ln = c.line(timeout=10)
@@ -759,7 +759,7 @@ def cmd_ls(cfg, args):
 
 
 def remote_get(c, path) -> bytes:
-    c.send(f"fileGet {path}")
+    c.send(f"fileGet {sd_path(path)}")
     hdr = c.line(timeout=10)
     if not hdr.startswith("FILE "):
         raise SwkitError(hdr or "fileGet not supported")
@@ -786,10 +786,17 @@ def _kv(ln: str) -> dict:
     return out
 
 
-def remote_put(c, src, remote: str, force=False, legacy=False) -> dict:
+def sd_path(p: str) -> str:
+    """Validate an SD path for the line protocol (the sysmodule splits on spaces; 0.3.2 closes the connection on a bad filePut)."""
+    if any(ch.isspace() or ord(ch) < 32 for ch in p) or ".." in p or ":" in p or "\\" in p or p.startswith("/"):
+        raise SwkitError(f"invalid SD path {p!r}: relative to sdmc:/, no spaces, '..', ':' or '\\\\'", EXIT_USAGE)
+    return p
+
+
+def remote_put(c, src, remote: str, force=False) -> dict:
     """Upload bytes or a local file path (streamed in 1 MiB chunks). Returns the device's timing fields (0.3.1+)."""
     size = len(src) if isinstance(src, (bytes, bytearray)) else Path(src).stat().st_size
-    c.send(f"filePut {remote} {size}" + (" force" if force else "") + (" legacy" if legacy else ""), fence=False)
+    c.send(f"filePut {sd_path(remote)} {size}" + (" force" if force else ""), fence=False)
     if isinstance(src, (bytes, bytearray)):
         c.s.sendall(src)
     else:
@@ -812,7 +819,7 @@ def cmd_put(cfg, args):
     remote = args.remote.rstrip("/") + "/" + Path(args.local).name if args.remote.endswith("/") else args.remote
     t = time.perf_counter()
     with Conn(cfg["host"], cfg["port"], timeout=30) as c:
-        dev = remote_put(c, args.local, remote, args.force, getattr(args, "legacy", False))
+        dev = remote_put(c, args.local, remote, args.force)
     s = time.perf_counter() - t
     out = {"ok": True, "remote": remote, "bytes": size, "s": round(s, 2), "mb_s": round(size / 1e6 / max(s, 1e-6), 2)}
     if dev:
@@ -928,7 +935,7 @@ def cmd_sync(cfg, args):
 def cmd_rm(cfg, args):
     check_lease(cfg, args)
     with Conn(cfg["host"], cfg["port"]) as c:
-        ln = c.query(f"fileDel {args.remote}" + (" force" if args.force else ""))
+        ln = c.query(f"fileDel {sd_path(args.remote)}" + (" force" if args.force else ""))
     if not ln.startswith("OK"):
         raise SwkitError(ln)
     return {"ok": True, "removed": args.remote}
@@ -1173,6 +1180,8 @@ def cmd_close(cfg, args):
 def cmd_install(cfg, args):
     check_alert(cfg, args)
     data = Path(args.nsp).read_bytes()
+    if data[:4] != b"PFS0" or len(data) < 0x1000:   # a wrong file here = no sysmodule (and no remote access) after the reboot
+        raise SwkitError("not an ExeFS PFS0 image (expected the built .nsp / exefs.nsp)", EXIT_USAGE)
     remote = f"atmosphere/contents/{SYSBOTBASE_TID}/exefs.nsp"
     take_lease(cfg, "install", 20, getattr(args, "ignore_lease", False))
     try:
@@ -1270,7 +1279,6 @@ def build_parser():
     p.add_argument("local")
     p.add_argument("remote", help="destination path; ending in / keeps the file name")
     p.add_argument("--force", action="store_true", help="allow atmosphere/, bootloader/, Nintendo/, emummc/")
-    p.add_argument("--legacy", action="store_true", help="use the old stdio write path on the console (A/B timing)")
     p = sp.add_parser("sync", help="mirror a local folder to an SD folder (uploads only changed files; SHA-256 on 0.3.1+)")
     p.add_argument("local")
     p.add_argument("remote", help="SD folder, e.g. switch/mygame")
@@ -1354,7 +1362,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         print(json.dumps({"ok": False, "cmd": args.cmd, "error": "interrupted"}))
         return 130
-    except (OSError, ValueError) as e:
+    except Exception as e:   # the JSON contract holds even for unexpected errors (agents parse stdout)
         print(json.dumps({"ok": False, "cmd": args.cmd, "error": f"{type(e).__name__}: {e}"}))
         return EXIT_ERR
 

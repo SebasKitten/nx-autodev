@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.2 (2026-12-01)
+Fixes from the independent review (docs/REVIEW-2026-12-01.md). Sysmodule (`exefs.nsp` SHA-256 `3AB07A37FE9D62179051AC8BBAD5DCBAFF14A2AEDE624DF386CD6947541BE260`, tested on Erista):
+- Heap overflow: a line over 22 KB without a newline overran the line buffer and crashed the sysmodule; the client is now dropped.
+- `filePut` framing: a malformed size (e.g. a path with a space), an unsupported option or an incomplete payload replied an error but kept the connection, so the file body was parsed as commands. Size parsed strictly; any framing error closes the connection after the reply. The `legacy` path is removed.
+- `filePut` replace is no longer delete + rename: the old file is moved to `<path>.bak`, the new one renamed in, `.bak` deleted; rolled back on failure (protects `exefs.nsp`).
+- Paths with empty or `.` components (`./atmosphere/...`, `a//b`) and overlong paths are refused.
+- Clients that hang up without data (POLLHUP / POLLERR) are dropped; dropped sockets are shut down (stdout could keep a dup open).
+- Device checks: overlong line, bad size, path with space, stalled upload, path bypasses, `.bak` swap; no crash, heap stable.
+PC:
+- `swkit` validates SD paths before sending (no spaces, `..`, `:`, `\`, leading `/`) and keeps the JSON contract for any unexpected exception.
+- `install-sysmodule` refuses files that are not a PFS0 image. `put --legacy` removed. 36 offline tests.
+
 ## 0.3.1 (2026-12-01)
 Sysmodule (`exefs.nsp` SHA-256 `E1A5F8B9AAFE55F7F1E7BC0426985780ED51E2FD4F84AF3F9C5ED0C031CB5905`, tested on Erista):
 - Fix: `rebootTo` failed with "sdmc mount failed rc=0x559" after any file command (0.3.0 mounted sdmc twice), so `install-sysmodule --reboot` could not reboot. A returned `rebootTo` (dry run, guard) also left file commands broken.

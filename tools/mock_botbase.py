@@ -139,8 +139,14 @@ class Handler(socketserver.StreamRequestHandler):
                 data = open(p, "rb").read()
                 reply(b"FILE %d\n" % len(data) + data)
             elif cmd == "filePut":
-                n = int(a[1]) if len(a) > 1 else 0
+                if not (2 <= len(a) <= 3) or not a[1].isdigit() or (len(a) == 3 and a[2] != "force"):
+                    reply("ERR filePut <path> <size> [force] (connection closed)")   # 0.3.2: framing error closes the client
+                    return
+                n = int(a[1])
                 data = self.rfile.read(n)
+                if len(data) != n:
+                    reply("ERR payload incomplete (connection closed)")
+                    return
                 p = _safe(a[0]) if a else None
                 if not p:
                     reply("ERR bad path")
