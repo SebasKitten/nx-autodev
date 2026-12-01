@@ -106,7 +106,7 @@ Notes:
 2. `swkit reboot`: refuses if a title runs (`--allow-title` for hbmenu), sends `rebootTo`, confirms by connection loss + uptime reset, then drives to HOME:
    - the sysmodule's auto-unlock presses ZR on the start screen (any button unlocks; ZR is ignored on HOME and in dialogs); the script waits for it, presses ZR itself only on `start` frames after 8 s, ZR×3 once on `lock3`, R+A on `picker`, HOME on `dark` (after 25 s, every 20 s, max 5),
    - success = HOME with the launch tile selected (`--any-home` accepts any tile; the tile highlight gets 6 s to appear); otherwise ALERT + exit 11. Frames are kept in `<state>/frames/`. `--no-script-presses` leaves the unlock to the sysmodule (black → HOME click, start → ZR, HOME → done; 12–16 s after qlaunch).
-3. Entry 0 (default) = plain reboot: the console boots the way it booted (hekate autoboot, or Atmosphère directly). Mariko with an entry N writes hekate's RTC reboot reason; Erista always lands on the autoboot entry.
+3. Entry 0 (default) = plain reboot: the console boots the way it booted (hekate autoboot, or Atmosphère directly). Mariko with an entry N reboots plainly when N is the autoboot entry, otherwise it writes hekate's RTC reboot reason; Erista always lands on the autoboot entry.
 4. Guards on the console (exit 10 when refused): the target must boot the running NAND (emuMMC/sysMMC; `--nand-any` overrides), `stock=1` entries are refused, Erista needs a working reboot chain (reboot payload + `power_menu_reboot_function=payload` + hekate autoboot; `--chain-ok` for modchip boots). `kipmatch` is opt-in: e.g. on an overclocked console set it to the OC kip name so a reboot never lands in an entry without it.
 
 ## 8. Several agents and consoles

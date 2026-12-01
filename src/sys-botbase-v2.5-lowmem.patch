@@ -12,11 +12,11 @@ index 8f907d9..1b65a6e 100644
  
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..b018b17
+index 0000000..2ff8fe8
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
 @@ -0,0 +1,682 @@
-+// autodev_ext.h - nx-autodev commands (0.4.2; called switch-autodev-kit before). Included by main.c after g_cap_buf / CAP_SIZE.
++// autodev_ext.h - nx-autodev commands (0.4.5; called switch-autodev-kit before). Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
 +//
@@ -894,7 +894,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..975bb3d 100644
+index 92e6283..3a07a2a 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -968,7 +968,7 @@ index 92e6283..975bb3d 100644
 +    //   rebootTo <entry> <list> [dry] [nounlock] [payload] [kipmatch=<s>] [hw=erista|mariko]   (Erista: plain spsmShutdown reboot when hekate autoboots that entry; payload = old bpc:ams route)
 +    if (!strcmp(argv[0], "rebootCaps"))
 +    {
-+        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%llu kit=0.4.2 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
++        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%llu kit=0.4.5 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
 +        return 0;
 +    }
 +    if (!strcmp(argv[0], "bootInfo"))   // 0.4.2: hekate entries, NAND mode, reboot chain (for swkit setup)
@@ -1219,10 +1219,10 @@ index 92e6283..975bb3d 100644
          clickToken = 0;
 diff --git a/sys-botbase/source/reboot_core.h b/sys-botbase/source/reboot_core.h
 new file mode 100644
-index 0000000..1dd7423
+index 0000000..da1e8e0
 --- /dev/null
 +++ b/sys-botbase/source/reboot_core.h
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,375 @@
 +// reboot_core.h - reboot logic of the custom sys-botbase build
 +// ("rebootTo" command, no applet launch needed). Nothing on the SD is modified except the
 +// optional sdmc:/config/nx-autodev/unlock_once flag. Caller must have fsdevMountSdmc()'d. Formats follow hekate's public source (boot config ini, RTC reboot reason).
@@ -1490,7 +1490,7 @@ index 0000000..1dd7423
 +}
 +
 +// Returns 0 = nothing rebooted (dry run or a refusal / failure, the reason is printed), 1 = the reboot call was issued but this process still runs
-+// (the caller should wait; the console did not reboot). hw: "erista" / "mariko" / NULL = detect. entry 0 = plain reboot (Erista only).
++// (the caller should wait; the console did not reboot). hw: "erista" / "mariko" / NULL = detect. entry 0 = plain reboot into hekate's autoboot entry.
 +// allow_payload: Erista only, entry differs from hekate's autoboot: use the (known-hanging) bpc:ams payload route instead of refusing.
 +static int reboot_run(int entry, int list, const char* kmatch, int dry, const char* hw, int nounlock, int allow_payload, int nandany, int chainok) {
 +    bool erista;
@@ -1564,8 +1564,12 @@ index 0000000..1dd7423
 +        plain_reboot();
 +        return 1;
 +    }
-+    if (entry <= 0) {   // 0.4.2: plain reboot when hekate autoboots (the modchip starts hekate, hekate its autoboot entry)
++    // Plain reboot when hekate autoboots the target anyway (the modchip starts hekate, hekate its autoboot entry): entry 0, or
++    // (0.4.5) an entry that IS the autoboot entry. No RTC reboot-reason write is needed then.
++    int is_ab = has_ab && entry == ab && list == abl;
++    if (entry <= 0 || is_ab) {
 +        if (!has_ab) { printf("[reboot] Mariko: hekate has no autoboot entry, a plain reboot would stop in its menu; pass entry=<n> (see swkit setup), aborting\n"); return 0; }
++        if (is_ab) printf("[reboot] hekate autoboots entry %d list %d: plain reboot, no RTC reason write\n", entry, list);
 +        if (dry) { printf("[reboot] dry: not rebooting\n"); return 0; }
 +        write_unlock_flag(nounlock);
 +        printf("[reboot] plain reboot (hekate autoboot)\n"); fflush(stdout); fsdevUnmountAll();

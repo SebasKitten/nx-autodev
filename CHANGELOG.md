@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.5 (2026-12-01)
+Sysmodule `exefs.nsp` SHA-256 `0B52FC9D32C40B8A577F313681C1A7296672E5E859D7841F273D6CDAC7A6E59D` (Mariko OLED and Erista):
+- Mariko: `rebootTo N` where N is hekate's autoboot entry reboots plainly (no RTC reboot-reason write), same as entry 0. Verified on the OLED (entry 2 = autoboot): back after 38 s, sysmodule unlock to HOME 20 s later without PC presses.
+- `rebootCaps` reports `kit=0.4.5`. swkit 0.4.5 (version aligned with the sysmodule; no CLI changes).
+
 ## 0.4.4 (2026-12-02, PC only)
 - Build detection: nx-autodev is recognised by `kit=` in the `rebootCaps` reply. Other forks that also answer `rebootCaps` (but have no `screenGrid` / file commands) are now treated like stock instead of timing out.
 - `run --stdio none` / `--no-stdio` uploads with `nxlink -s` too and stops nxlink once the upload is done; without `-s` nxlink can exit before the NRO is fully sent.
