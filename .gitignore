@@ -3,3 +3,4 @@ __pycache__/
 *.jpg
 *.jsonl
 *.log
+!tests/data/*.jpg
