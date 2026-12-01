@@ -34,7 +34,7 @@ Requirements: Atmosphère, hekate (for remote reboot), console and PC on the sam
 
 Later updates can be installed remotely: `swkit install-sysmodule sd/atmosphere/contents/430000000000000B/exefs.nsp --reboot`.
 
-Build `0.3.0`: `exefs.nsp` SHA-256 `AFB253697115E0BE6AF03BC969204C031F2212019B5CDF9F58FF283617DB3291`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2); earlier builds also on Mariko/OLED.
+Build `0.3.1`: `exefs.nsp` SHA-256 `E1A5F8B9AAFE55F7F1E7BC0426985780ED51E2FD4F84AF3F9C5ED0C031CB5905`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2); earlier builds also on Mariko/OLED.
 
 ## swkit at a glance
 
@@ -49,12 +49,13 @@ swkit stick LEFT 0 32767 --ms 800 | touch X Y [X Y ...]
 swkit run app.nro [args] --shot-every 10     HOME -> hbmenu -> NetLoader -> nxlink, stdio log + screenshots
 swkit close                                  close the running title (verifies the close dialog before A)
 swkit ls DIR | get REMOTE LOCAL | put LOCAL REMOTE [--force] | rm REMOTE | crashes [--fetch DIR]
+swkit sync LOCAL_DIR SD_DIR [--dry] [--size-only]   upload only changed files (SHA-256 compared on the console)
 swkit reboot [--entry N --list L] [--dry]    rebootTo, verify by uptime, auto-unlock, back to HOME
 swkit recover                                fix "screenshot returns nothing" (library applet in front)
 swkit lease take|release|show | alert [--clear] | bench | install-sysmodule NSP
 ```
 
-Measured on an Erista (Wi-Fi, 0.3.0): command round trip 10 ms, screenshot 64 ms (131 KB JPEG), screen grid 50 ms (23 ms capture + 12 ms decode on the console), SD upload 3.4 MB/s, reboot to HOME ~35 s with the auto-unlock. Stock 2.5 for comparison: ~100 ms round trip, ~150 ms screenshot.
+Measured on an Erista (Wi-Fi, 0.3.1): command round trip 10 ms, screenshot 64 ms (131 KB JPEG), screen grid 50 ms (23 ms capture + 12 ms decode on the console), SD upload 6.7–9.5 MB/s for 20–200 MB files (Wi-Fi bound; 0.3.0: 6.5), `sync` of an unchanged 202-file / 22 MB folder 1.2 s, reboot to HOME ~35 s with the auto-unlock. Stock 2.5 for comparison: ~100 ms round trip, ~150 ms screenshot.
 
 ## Differences from stock sys-botbase 2.5
 
@@ -67,7 +68,7 @@ Measured on an Erista (Wi-Fi, 0.3.0): command round trip 10 ms, screenshot 64 ms
 | Per-client socket timeouts; `args.c` leak fixed | One stalled client no longer blocks others; free memory stays flat. |
 | New: `screenGrid`, `pixelAt`, `screenHash`, `screenTiming`, `pixelPeekBin` | Screen recognition on the console (DC-only JPEG decode, 160×90 block colours) and binary screenshots. |
 | New: `sysinfo` | Firmware, Atmosphère, hw type, uptime, battery, charger, perf mode, temperature, heap, running title. |
-| New: `fileList`, `fileGet`, `filePut`, `fileDel` | SD access without FTP (atomic writes; `atmosphere/`, `bootloader/`, `Nintendo/`, `emummc/` need `force`). |
+| New: `fileList`, `fileGet`, `filePut`, `fileHash`, `fileDel` | SD access without FTP (`filePut` writes `<path>.tmp`, then replaces the target; receive and SD write overlap; `atmosphere/`, `bootloader/`, `Nintendo/`, `emummc/` need `force`). |
 | New: `rebootCaps`, `rebootTo`, one-shot auto-unlock | Remote reboot into a hekate entry and back to HOME without touching the console. |
 
 Free heap with all features: ~40 KB, stable (no growth over 150 mixed commands).
@@ -88,7 +89,8 @@ screenHash                 -> "HASH <16 hex>"
 sysinfo                    -> "SYSINFO fw=... ams=... hw=... uptime=... battery=... charger=... perf=... temp_mc=... heap_free=... title=..."
 fileList DIR               -> "F <size> <name>" / "D - <name>" ... "END <n>"
 fileGet PATH               -> "FILE <n>\n" + n bytes
-filePut PATH N [force]     -> send N raw bytes right after the line -> "OK N"
+filePut PATH N [force]     -> send N raw bytes right after the line -> "OK N total_us=.. rx_us=.. wait_us=.. wr_us=.. alloc_us=.. thread=0|1"
+fileHash PATH [PATH ...]   -> "<sha256|-> <size|-1> PATH" per path, then "END <n> us=<t>"
 fileDel PATH [force]       -> "OK"
 rebootCaps                 -> "rebootTo 1 ... uptime=<s>"
 rebootTo E L [dry] [nounlock] [payload] [kipmatch=S] [hw=erista|mariko]

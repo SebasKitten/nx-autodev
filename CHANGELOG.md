@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 (2026-12-01)
+Sysmodule (`exefs.nsp` SHA-256 `E1A5F8B9AAFE55F7F1E7BC0426985780ED51E2FD4F84AF3F9C5ED0C031CB5905`, tested on Erista):
+- Fix: `rebootTo` failed with "sdmc mount failed rc=0x559" after any file command (0.3.0 mounted sdmc twice), so `install-sysmodule --reboot` could not reboot. A returned `rebootTo` (dry run, guard) also left file commands broken.
+- `filePut` rewritten: direct fs writes, receive and SD write overlap (writer thread on two halves of the capture buffer, static stack, no heap), file size reserved in 4 MB steps inside the writer. Uploads are now Wi-Fi bound: 20 MB 6.5 → 9.5 MB/s, 200 MB 6.75 → 8.4 MB/s (best runs). The reply reports device timing; `legacy` selects the old path for A/B.
+- New `fileHash` (SHA-256 of one or more SD files).
+PC:
+- `swkit sync LOCAL_DIR SD_DIR`: one connection, compares sizes, then SHA-256 on the console, uploads only changed files (unchanged 202 files / 22 MB: 1.2 s). `--dry`, `--size-only`; falls back to size-only on older sysmodules.
+- `swkit put` streams the file (no full read into memory), reports device timing, `--legacy`.
+- Fix: a failed reboot crashed with a TypeError instead of JSON; a "no reboot" refusal now returns code 5 at once instead of waiting 120 s.
+- 34 offline tests.
+
 ## 0.3.0 (2026-12-01)
 Sysmodule (`exefs.nsp` SHA-256 `AFB253697115E0BE6AF03BC969204C031F2212019B5CDF9F58FF283617DB3291`, tested on Erista, HOS 22.5.0, Atmosphère 1.12.2):
 - Latency: replies flushed immediately, main loop sleep 50 → 5 ms, chunked hex output. Round trip 100 → 10 ms, screenshot 151 → 64 ms.

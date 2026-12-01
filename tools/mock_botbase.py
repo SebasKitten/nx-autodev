@@ -4,13 +4,14 @@
   python mock_botbase.py [--port 6000] [--title TID] [--jpeg frame.jpg] [--sd DIR] [--stock]
 
 Default: behaves like the switch-autodev-kit build (replies immediately, screenGrid / pixelAt / screenHash /
-pixelPeekBin / sysinfo / fileList / fileGet / filePut / fileDel / rebootCaps / `rebootTo ... dry`).
+pixelPeekBin / sysinfo / fileList / fileGet / filePut / fileHash / fileDel / rebootCaps / `rebootTo ... dry`).
 --stock: behaves like stock sys-botbase 2.5 (replies only after the next line, no extension commands).
 --jpeg: frame served by pixelPeek / pixelPeekBin / screenGrid (default: a 1x1 white JPEG).
 --sd: folder that stands in for the SD card (default: a temp folder).
 Input commands are accepted silently. Every received line is echoed to stderr.
 """
 import argparse
+import hashlib
 import os
 import socketserver
 import sys
@@ -150,7 +151,19 @@ class Handler(socketserver.StreamRequestHandler):
                 else:
                     os.makedirs(os.path.dirname(p), exist_ok=True)
                     open(p, "wb").write(data)
-                    reply("OK %d" % n)
+                    reply("OK %d total_us=1 rx_us=1 wait_us=0 wr_us=1 alloc_us=0 thread=%d" % (n, n > 256000))
+            elif cmd == "fileHash":
+                if not a:
+                    reply("ERR fileHash <path> [<path> ...]")
+                    continue
+                for rel in a:
+                    p = _safe(rel)
+                    if p and os.path.isfile(p):
+                        data = open(p, "rb").read()
+                        reply("%s %d %s" % (hashlib.sha256(data).hexdigest(), len(data), rel))
+                    else:
+                        reply("- -1 %s" % rel)
+                reply("END %d us=1" % len(a))
             elif cmd == "fileDel":
                 p = _safe(a[0]) if a else None
                 if not p or not os.path.isfile(p):

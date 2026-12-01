@@ -34,6 +34,6 @@ Mean absolute difference is ~0 for 4:4:4, < 0.5 for 4:2:2 and 1-3 for 4:2:0 / 4:
 |---|---|
 | `args.c` | free `argstr` on empty lines (leak) |
 | `main.c` | 2 MiB heap, 0x8000 thread stacks, `sb_efficiency = 1`, reserved capture buffer, `pixelPeek` fallbacks + `ERR` replies + chunked hex output, per-socket timeouts, immediate reply flush, 5 ms loop sleep, `unlock_once()` at boot, `rebootCaps` / `rebootTo` / `pixelDiag` |
-| `autodev_ext.h` | `pixelPeekBin`, `screenGrid`, `pixelAt`, `screenHash`, `screenTiming`, `sysinfo`, `fileList` / `fileGet` / `filePut` / `fileDel` |
+| `autodev_ext.h` | `pixelPeekBin`, `screenGrid`, `pixelAt`, `screenHash`, `screenTiming`, `sysinfo`, `fileList` / `fileGet` / `filePut` (overlapped writer thread) / `fileHash` / `fileDel` |
 | `dcgrid.h` | DC-only baseline JPEG decoder (one RGB value per 8×8 block, no IDCT, no heap) |
 | `reboot_core.h` | hekate ini parsing + kip guard, Erista plain / payload reboot, Mariko RTC reboot reason, unlock flag |

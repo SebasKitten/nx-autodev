@@ -209,6 +209,39 @@ class KitOnlyTest(KitTest):
         rc, r = self.sw("rm", "switch/test/a.bin")
         self.assertEqual(rc, 0, r)
 
+    def test_sync(self):
+        src = os.path.join(self.tmp, "game")
+        os.makedirs(os.path.join(src, "data"), exist_ok=True)
+        for n, d in (("app.nro", b"x" * 300000), ("data/a.pak", b"a" * 1000), ("data/b.pak", b"b" * 1000)):
+            open(os.path.join(src, *n.split("/")), "wb").write(d)
+        rc, r = self.sw("sync", src, "switch/game")
+        self.assertEqual((rc, len(r["uploaded"]), r["unchanged"]), (0, 3, 0), r)
+        rc, r = self.sw("sync", src, "switch/game")
+        self.assertEqual((rc, r["uploaded"], r["unchanged"], r["compare"]), (0, [], 3, "sha256"), r)
+        open(os.path.join(src, "data", "b.pak"), "wb").write(b"c" * 1000)   # same size, new content
+        rc, r = self.sw("sync", src, "switch/game", "--dry")
+        self.assertEqual(r["would_upload"], ["switch/game/data/b.pak"], r)
+        rc, r = self.sw("sync", src, "switch/game", "--size-only")
+        self.assertEqual((r["uploaded"], r["compare"]), ([], "size"), r)
+        rc, r = self.sw("sync", src, "switch/game")
+        self.assertEqual(r["uploaded"], ["switch/game/data/b.pak"], r)
+        self.assertEqual(open(os.path.join(self.tmp, "sd", "switch", "game", "data", "b.pak"), "rb").read(), b"c" * 1000)
+        open(os.path.join(src, "bad name.bin"), "wb").write(b"1")
+        rc, r = self.sw("sync", src, "switch/game")
+        self.assertEqual(rc, swkit.EXIT_USAGE, r)
+        os.remove(os.path.join(src, "bad name.bin"))
+
+    def test_put_reports_device_timing(self):
+        src = os.path.join(self.tmp, "t.bin")
+        open(src, "wb").write(bytes(300000))
+        rc, r = self.sw("put", src, "switch/t.bin")
+        self.assertEqual((rc, r["device"]["thread"]), (0, 1), r)
+
+    def test_failed_reboot_is_json(self):
+        rc, r = self.sw("reboot", "--entry", "1")   # mock refuses real reboots -> code != 0, must still be JSON
+        self.assertNotEqual(rc, 0)
+        self.assertIn("lines", r)
+
     def test_crashes(self):
         d = os.path.join(self.tmp, "sd", "atmosphere", "crash_reports")
         os.makedirs(d, exist_ok=True)
