@@ -5,3 +5,7 @@ __pycache__/
 *.log
 !tests/data/*.jpg
 consoles.json
+tools/nxbench/build/
+tools/nxbench/*.nro
+tools/nxbench/*.elf
+tools/nxbench/*.nacp

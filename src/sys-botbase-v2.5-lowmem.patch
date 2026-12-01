@@ -12,11 +12,11 @@ index 8f907d9..1b65a6e 100644
  
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..3dfa0a1
+index 0000000..e781d22
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,703 @@
-+// autodev_ext.h - nx-autodev commands (0.4.6; called switch-autodev-kit before). Included by main.c after g_cap_buf / CAP_SIZE.
+@@ -0,0 +1,824 @@
++// autodev_ext.h - nx-autodev commands (0.5.0; called switch-autodev-kit before). Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
 +//
@@ -47,6 +47,13 @@ index 0000000..3dfa0a1
 +//                                   (title override -> hbmenu in application mode); refuses without input otherwise
 +//   auth <token>                 -> "OK" (required first when sdmc:/config/nx-autodev/token exists)
 +//   rebootCaps                   -> also reports kit=<version> auth=0|1 memory=0|1
++// 0.5.0 (run on core 3, no capture):
++//   perfStat                     -> "PERF cpu_hz= gpu_hz= emc_hz= soc_mc= pcb_mc= battery= charger= batt_ma= batt_avg_ma= batt_mv=
++//                                   fuel_gauge=0|1 perf= launches= title= uptime= us=" (batt_ma < 0 = discharging)
++//   sysCheck                     -> "CHECK sleep_handheld= sleep_console= screen_lock= theme= sd_free= sd_total= launches= uptime="
++//   netTest <ip> <port> [word]   -> the console connects to <ip>:<port> and sends "nx-autodev netTest <word>"; "OK connected ms=.." | "ERR .."
++//   inputState                   -> "INPUT buttons=0x.. lx= ly= rx= ry=" (physical controllers OR-ed; for macro recording)
++//   sysinfo also reports launches= (application launches since boot)
 +//   Memory peek/poke/pointer/freeze commands answer "ERR memory commands disabled" unless
 +//   sdmc:/config/nx-autodev/allow_memory exists. Max 3 clients (a 4th connection drops the least recently active one),
 +//   idle clients are dropped after 10 min, a client that held buttons releases them when it disconnects.
@@ -471,9 +478,123 @@ index 0000000..3dfa0a1
 +    return 0;
 +}
 +
++// ---- 0.5.0 dev aids. Everything below runs on the sysmodule's own core 3 (npdm: lowest/highest cpu 3); applications get
++// cores 0-2, so a sample never takes CPU time from the app. No screen capture is involved (capture costs GPU / memory
++// bandwidth); the PC's telemetry sampling uses perfStat only.
++static u32 ax_launches;   // application launches seen since the sysmodule started (= since boot)
++static u64 ax_last_apid, ax_launch_t;
++static void ax_launch_poll(void) {   // one pm:dmnt query per second from the main loop
++    u64 now = armGetSystemTick();
++    if (ax_launch_t && armTicksToNs(now - ax_launch_t) < 1000000000ull) return;
++    ax_launch_t = now;
++    u64 pid = 0;
++    if (R_FAILED(pmdmntGetApplicationProcessId(&pid))) pid = 0;
++    if (pid && pid != ax_last_apid) ax_launches++;
++    ax_last_apid = pid;
++}
++static int ax_i2c_read16(I2cDevice dev, u8 reg, u16* out) {
++    I2cSession s; if (R_FAILED(i2cOpenSession(&s, dev))) return 0;
++    u8 v[2] = { 0, 0 };
++    int ok = R_SUCCEEDED(i2csessionSendAuto(&s, &reg, 1, I2cTransactionOption_All)) && R_SUCCEEDED(i2csessionReceiveAuto(&s, v, 2, I2cTransactionOption_All));
++    i2csessionClose(&s);
++    if (ok) *out = (u16)(v[0] | (v[1] << 8));
++    return ok;
++}
++static s32 ax_temp_mc(TsDeviceCode dev, TsLocation loc) {
++    s32 r = -1000000;
++    if (hosversionAtLeast(14, 0, 0)) { TsSession s; if (R_SUCCEEDED(tsOpenSession(&s, dev))) { float t = 0; if (R_SUCCEEDED(tsSessionGetTemperature(&s, &t))) r = (s32)(t * 1000.0f); tsSessionClose(&s); } }
++    else { s32 t = 0; if (R_SUCCEEDED(tsGetTemperature(loc, &t))) r = t * 1000; }
++    return r;
++}
++static u32 ax_clock(PcvModuleId m) {
++    ClkrstSession s; u32 hz = 0;
++    if (R_SUCCEEDED(clkrstOpenSession(&s, m, 3))) { clkrstGetClockRate(&s, &hz); clkrstCloseSession(&s); }
++    return hz;
++}
++static int ax_hid_ready;   // hid opened lazily by the first inputState (shared memory mapping only, no style / config changes)
++
 +static int ax_cmd(int argc, char** argv)
 +{
 +    const char* c = argv[0];
++    if (!strcmp(c, "perfStat")) {   // 0.5.0: clocks / temperatures / battery for telemetry sampling (no capture)
++        u64 t0 = armGetSystemTick();
++        u32 cpu = 0, gpu = 0, emc = 0;
++        if (R_SUCCEEDED(clkrstInitialize())) { cpu = ax_clock(PcvModuleId_CpuBus); gpu = ax_clock(PcvModuleId_GPU); emc = ax_clock(PcvModuleId_EMC); clkrstExit(); }
++        s32 soc = -1000000, pcb = -1000000;
++        if (R_SUCCEEDED(tsInitialize())) { soc = ax_temp_mc(TsDeviceCode_LocationInternal, TsLocation_Internal); pcb = ax_temp_mc(TsDeviceCode_LocationExternal, TsLocation_External); tsExit(); }
++        u32 batt = 0; PsmChargerType ct = PsmChargerType_Unconnected; int have_psm = 0;
++        if (R_SUCCEEDED(psmInitialize())) { psmGetBatteryChargePercentage(&batt); psmGetChargerType(&ct); psmExit(); have_psm = 1; }
++        int ma = 0, ma_avg = 0, mv = 0, have_fg = 0; u16 v;
++        if (R_SUCCEEDED(i2cInitialize())) {   // MAX17050 fuel gauge: Current 0x0A / AvgCurrent 0x0B (1.5625 uV / 5 mOhm = 0.3125 mA), VCell 0x09
++            if (ax_i2c_read16(I2cDevice_Max17050, 0x0A, &v)) { ma = (int)((s16)v) * 3125 / 10000; have_fg = 1; }
++            if (ax_i2c_read16(I2cDevice_Max17050, 0x0B, &v)) ma_avg = (int)((s16)v) * 3125 / 10000;
++            if (ax_i2c_read16(I2cDevice_Max17050, 0x09, &v)) mv = (int)((v >> 3) * 625 / 1000);
++            i2cExit();
++        }
++        u32 perf = 99;
++        if (R_SUCCEEDED(apmInitialize())) { ApmPerformanceMode pm; if (R_SUCCEEDED(apmGetPerformanceMode(&pm))) perf = (u32)pm; apmExit(); }
++        u64 pid = 0, tid = 0;
++        if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&pid)) && pid) pminfoGetProgramId(&tid, pid);
++        printf("PERF cpu_hz=%u gpu_hz=%u emc_hz=%u soc_mc=%d pcb_mc=%d battery=%u charger=%d batt_ma=%d batt_avg_ma=%d batt_mv=%d fuel_gauge=%d perf=%u launches=%u title=%016llx uptime=%llu us=%llu\n",
++               cpu, gpu, emc, (int)soc, (int)pcb, have_psm ? batt : 0, have_psm ? (int)ct : -1, ma, ma_avg, mv, have_fg, perf, ax_launches,
++               (unsigned long long)tid, (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), (unsigned long long)ax_us(t0));
++        return 1;
++    }
++    if (!strcmp(c, "sysCheck")) {   // 0.5.0: console settings that matter for unattended use (swkit doctor)
++        int hs = -1, cs = -1, lock = -1, theme = -1;
++        if (R_SUCCEEDED(setsysInitialize())) {
++            SetSysSleepSettings ss; if (R_SUCCEEDED(setsysGetSleepSettings(&ss))) { hs = ss.handheld_sleep_plan; cs = ss.console_sleep_plan; }
++            bool b; if (R_SUCCEEDED(setsysGetLockScreenFlag(&b))) lock = b ? 1 : 0;
++            ColorSetId id; if (R_SUCCEEDED(setsysGetColorSetId(&id))) theme = (int)id;
++            setsysExit();
++        }
++        s64 fr = -1, tot = -1; FsFileSystem* fs = ax_fs();
++        if (fs) { fsFsGetFreeSpace(fs, "/", &fr); fsFsGetTotalSpace(fs, "/", &tot); }
++        printf("CHECK sleep_handheld=%d sleep_console=%d screen_lock=%d theme=%d sd_free=%lld sd_total=%lld launches=%u uptime=%llu\n",
++               hs, cs, lock, theme, (long long)fr, (long long)tot, ax_launches, (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()));
++        return 1;
++    }
++    if (!strcmp(c, "netTest")) {   // 0.5.0: netTest <pc-ip> <port> [word]: the console connects to the PC (firewall check) and sends one line
++        if (argc < 3) { printf("ERR usage: netTest <ip> <port> [word]\n"); return 1; }
++        struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons((u16)atoi(argv[2]));
++        if (inet_pton(AF_INET, argv[1], &a.sin_addr) != 1) { printf("ERR bad ip\n"); return 1; }
++        int s = socket(AF_INET, SOCK_STREAM, 0); if (s < 0) { printf("ERR socket errno=%d\n", errno); return 1; }
++        struct timeval tv = { 3, 0 }; setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
++        u64 t0 = armGetSystemTick();
++        if (connect(s, (struct sockaddr*)&a, sizeof a) != 0) { int e = errno; close(s); printf("ERR connect errno=%d ms=%llu\n", e, (unsigned long long)(ax_us(t0) / 1000)); return 1; }
++        char line[96]; int n = snprintf(line, sizeof line, "nx-autodev netTest %s\n", argc > 3 ? argv[3] : "-");
++        int sent = send(s, line, n, 0); close(s);
++        printf("OK connected ms=%llu sent=%d\n", (unsigned long long)(ax_us(t0) / 1000), sent);
++        return 1;
++    }
++    if (!strcmp(c, "inputState")) {   // 0.5.0: physical controller state (handheld + players 1-8, OR-ed) for macro recording
++        if (!ax_hid_ready) { if (R_FAILED(hidInitialize())) { printf("ERR hid\n"); return 1; } ax_hid_ready = 1; }
++        // buttons = held now; seen = every button in hid's sample ring (17 deep) since the previous inputState, so a tap
++        // shorter than the PC's poll interval is not lost.
++        u64 btn = 0, seen = 0; s32 lx = 0, ly = 0, rx = 0, ry = 0;
++        static HidNpadCommonState st[17];
++        static u64 last[18];
++        static const HidNpadIdType ids[] = { HidNpadIdType_Handheld, HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3, HidNpadIdType_No4,
++                                             HidNpadIdType_No5, HidNpadIdType_No6, HidNpadIdType_No7, HidNpadIdType_No8 };
++        for (unsigned i = 0; i < sizeof ids / sizeof ids[0]; i++) {
++            for (int k = 0; k < 2; k++) {
++                memset(st, 0, sizeof st);
++                size_t n = ids[i] == HidNpadIdType_Handheld ? (k ? 0 : hidGetNpadStatesHandheld(ids[i], st, 17))
++                                                           : (k ? hidGetNpadStatesJoyDual(ids[i], st, 17) : hidGetNpadStatesFullKey(ids[i], st, 17));
++                if (!n || !(st[0].attributes & HidNpadAttribute_IsConnected)) continue;
++                u64 *ls = &last[i * 2 + k];
++                for (size_t j = 0; j < n; j++)   // newest first
++                    if (st[j].sampling_number > *ls) seen |= st[j].buttons;
++                *ls = st[0].sampling_number;
++                btn |= st[0].buttons;
++                if (!lx && !ly) { lx = st[0].analog_stick_l.x; ly = st[0].analog_stick_l.y; }
++                if (!rx && !ry) { rx = st[0].analog_stick_r.x; ry = st[0].analog_stick_r.y; }
++            }
++        }
++        printf("INPUT buttons=0x%llx seen=0x%llx lx=%d ly=%d rx=%d ry=%d\n", (unsigned long long)btn, (unsigned long long)(seen | btn),
++               (int)lx, (int)ly, (int)rx, (int)ry);
++        return 1;
++    }
 +    if (!strcmp(c, "screenClass")) {   // -> "CLASS black|start|home|dialog|picker|lock3|other tile=<n|-1>" (theme-independent, see ax_classify)
 +        if (ax_grab()) { printf("ERR screenClass rc=%d\n", ax_rc); return 1; }
 +        int tile, cls = ax_classify(&tile);
@@ -596,10 +717,10 @@ index 0000000..3dfa0a1
 +        u64 tid = 0, pid = 0;
 +        if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&pid)) && pid) pminfoGetProgramId(&tid, pid);
 +        struct mallinfo mi = mallinfo();
-+        printf("SYSINFO fw=%s ams=%u.%u.%u hw=%s uptime=%llu battery=%u charger=%d perf=%u temp_mc=%d heap_free=%u heap_used=%u title=%016llx\n",
++        printf("SYSINFO fw=%s ams=%u.%u.%u hw=%s uptime=%llu battery=%u charger=%d perf=%u temp_mc=%d heap_free=%u heap_used=%u title=%016llx launches=%u\n",
 +               fw, (unsigned)((ams >> 56) & 0xff), (unsigned)((ams >> 48) & 0xff), (unsigned)((ams >> 40) & 0xff),
 +               hw <= 1 ? "erista" : hw <= 5 ? "mariko" : "?", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()),
-+               have_psm ? batt : 0, have_psm ? (int)ct : -1, perf, (int)temp_mc, (unsigned)mi.fordblks, (unsigned)mi.uordblks, (unsigned long long)tid);
++               have_psm ? batt : 0, have_psm ? (int)ct : -1, perf, (int)temp_mc, (unsigned)mi.fordblks, (unsigned)mi.uordblks, (unsigned long long)tid, ax_launches);
 +        return 1;
 +    }
 +    if (!strcmp(c, "fileList")) {
@@ -915,7 +1036,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..1e3db7e 100644
+index 92e6283..70df42c 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -989,7 +1110,7 @@ index 92e6283..1e3db7e 100644
 +    //   rebootTo <entry> <list> [dry] [nounlock] [payload] [kipmatch=<s>] [hw=erista|mariko]   (Erista: plain spsmShutdown reboot when hekate autoboots that entry; payload = old bpc:ams route)
 +    if (!strcmp(argv[0], "rebootCaps"))
 +    {
-+        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%llu kit=0.4.6 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
++        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%llu kit=0.5.0 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
 +        return 0;
 +    }
 +    if (!strcmp(argv[0], "bootInfo"))   // 0.4.2: hekate entries, NAND mode, reboot chain (for swkit setup)
@@ -1217,11 +1338,12 @@ index 92e6283..1e3db7e 100644
                              }
                          }
                      }
-@@ -1086,6 +1221,11 @@ int main()
+@@ -1086,6 +1221,12 @@ int main()
          if (fr_count == 0)
              freeze_thr_state = Idle;
          mutexUnlock(&freezeMutex);
 +        ax_unlock_step();   // 0.3.3: at most one capture + press every 2 s while the boot unlock is active
++        ax_launch_poll();   // 0.5.0: application launch counter (one pm:dmnt query per second)
 +        if (armTicksToNs(armGetSystemTick() - last_reap) > 30000000000ull) {   // 0.3.3: drop clients idle for 10 min
 +            last_reap = armGetSystemTick();
 +            for (int j = fd_count - 1; j >= 1; j--) { AxCli* cl = ax_cli_get(pfds[j].fd); if (cl && armTicksToNs(armGetSystemTick() - cl->last) / 1000000ull > AX_IDLE_MS) drop_client_abort(pfds, j, &fd_count); }
@@ -1229,7 +1351,7 @@ index 92e6283..1e3db7e 100644
          svcSleepThread(mainLoopSleepTime * 1e+6L);
      }
  
-@@ -1249,7 +1389,7 @@ void sub_click(void* arg)
+@@ -1249,7 +1390,7 @@ void sub_click(void* arg)
              clickSequence(currentClick, &clickToken);
              free(currentClick); currentClick = NULL;
              mutexUnlock(&clickMutex);

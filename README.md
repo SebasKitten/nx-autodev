@@ -2,14 +2,15 @@
 
 **Control a modded Nintendo Switch from your PC over Wi-Fi, so you or an AI agent can test homebrew on real hardware without touching the console.**
 
-It presses buttons, takes screenshots, recognises what is on screen, copies files to the SD card, starts your app, captures its log output and reboots the console, then reports back in a form scripts and AI agents can read. Several consoles on the same network can be driven at once, for example one agent session per console.
+It presses buttons, takes screenshots, recognises what is on screen, copies files to the SD card, starts your app, captures its log output, symbolizes crash backtraces, logs clocks / temperatures / battery and reboots the console, then reports back in a form scripts and AI agents can read. Several consoles on the same network can be driven at once, for example one agent session per console, or one command on all of them.
 
 **How it differs from [sys-botbase](https://github.com/olliz0r/sys-botbase)** (which it is built on): sys-botbase gives you remote buttons and screenshots. nx-autodev keeps that and adds what an unattended dev loop needs: it is stable on current firmware (HOS 22.x), about 10× faster, can read the screen itself, transfers files, starts apps and reboots back to the HOME menu on its own, and refuses unsafe actions (e.g. pressing A when it is not sure what is selected). A PC tool, `swkit`, wraps all of it.
 
 **Quick start**
 1. Copy the `sd/` folder to your SD card and reboot the Switch.
 2. On the PC (Python 3.8+, nothing to install): `python tools/swkit.py --host <switch-ip> setup --save myswitch`
-3. Use it: `python tools/swkit.py --console myswitch screen`, `... shot frame.jpg`, `... run myapp.nro`
+3. Check everything at once: `python tools/swkit.py --console myswitch doctor`
+4. Use it: `python tools/swkit.py --console myswitch screen`, `... shot frame.jpg`, `... run myapp.nro`
 
 > Experimental. Only for consoles you own. Formerly called **switch-autodev-kit** (renamed in 0.4.0; updates migrate by themselves).
 
@@ -34,10 +35,11 @@ Everything below is written for developers and AI agents that set up and drive c
 | `tools/nxmux.py` | PC-wide nxlink stdio listener, routes app output per console (started by `swkit run`) |
 | `tools/jpegdc.py` | DC-only JPEG decoder (screen recognition on the PC with stock sys-botbase) |
 | `tools/mock_botbase.py` | Fake console for offline tests (`--stock` = stock sys-botbase behaviour) |
+| `tools/nxbench/` | Small CPU / DRAM load NRO (cores 0-2, frame times) for overhead A/B tests; `crash` argument = deliberate crash for testing `run` |
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.4.6`: `exefs.nsp` SHA-256 `474DE60E38C1FFEC6A1C58E446B37F86572A0AC46876917E554C81BA49297ADB`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.5.0`: `exefs.nsp` SHA-256 `9136D79713D5BCA500AB72D220DEB8D3701723DC0CCB78538DBE052ACCDACAB0`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy `sd/` to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -61,6 +63,7 @@ Keys: `host`, `port` (6000), `reboot_entry` / `reboot_list` (0/0 = plain reboot)
 
 ### Several consoles at once
 - No limit on the number of consoles. Each one has its own address, sysmodule, lease and ALERT file; give each a name in `consoles.json` and pass `--console NAME`.
+- One command on several consoles: `--console a,b[,c]` runs it on each in parallel (one child process per console) and prints one JSON object: `{"ok", "codes": {name: exit}, "results": {name: result}}`; exit = the worst child code. `--out DIR` becomes `DIR/<name>`. Example: `swkit --console oled,erista run app.nro --perf-every 1`.
 - Several agents on one PC: share one state folder (`SWITCH_KIT_STATE`) so they see each other's leases. `run` / `reboot` / `install-sysmodule` take the lease themselves; take one with `swkit lease take --tag RUN` for longer sessions. Exit 3 = another owner drives that console.
 - Per console: at most 3 open connections (a 4th drops the least recently active one); `swkit` uses one short connection per command.
 - App output (`printf` via `nxlinkStdio()`): libnx always sends it to TCP 28771 on the PC, so only one listener per PC can own that port. `swkit run` therefore starts one shared listener, `tools/nxmux.py`, the first time it is needed (later runs and other sessions reuse it). Each run registers its console's IP, and nxmux writes that console's output into that run's `stdio.log`, so one agent session per console works in parallel. `swkit mux` shows status and registrations; `swkit mux stop` ends it (it also exits after 1 h idle). On Windows, allow Python inbound on private networks when the firewall asks; without that no output arrives (`hint` in the run result). `--stdio direct` uses nxlink's own server as before (one run per PC).
@@ -69,21 +72,52 @@ Keys: `host`, `port` (6000), `reboot_entry` / `reboot_list` (0/0 = plain reboot)
 ```
 swkit setup [--entry N --list L] [--kipmatch S] [--chain-ok] [--save NAME]   first run: boot setup -> reboot entry
 swkit info | sysinfo                         state, build features, firmware, battery, temperature, heap
-swkit screen                                 home(+tile) | hbmenu | dialog | start | lock3 | picker | dark | other
+swkit doctor [--no-net] [--launch-warn N]    one report: reachability, sysmodule, settings (auto-sleep, Screen Lock, theme),
+                                             SD space, launches since boot, reboot plan, lease, nxlink, console -> PC stdio path
+swkit screen                                 home(+tile) | hbmenu | dialog | error | start | lock3 | picker | dark | other
+swkit wake [--unlock]                        HOME presses until the screen is lit (closes the crash dialog with A);
+                                             --unlock also passes Start / Screen Lock
 swkit shot out.jpg | grid out.png | pixel X Y ... | hash
 swkit wait --screen hbmenu | --change | --hash H [--timeout s]
 swkit press A [--hold ms] [--times n] [--with-held R] | stick LEFT 0 32767 --ms 800 | touch X Y
 swkit launch [--tile N] [--no-override]      start the HOME tile from the console: HOME + tile verified, R held, picker -> hbmenu
 swkit run app.nro [args] --shot-every 10     launch -> hbmenu -> NetLoader -> nxlink; stdio log + screenshots in a run folder
           [--stdio mux|direct|none]          mux (default) = shared PC-wide listener, parallel consoles OK
+          [--perf-every S]                   telemetry into perf.csv (+ min/avg/max in the result)
+          [--elf F] [--no-crash]             after the run: new Atmosphère crash report -> fetched, symbolized
+                                             (.elf next to the .nro by default), crash dialog closed, exit 1
+          [--reboot-after N]                 reboot first when the console has N+ application launches since boot
+swkit perf [--every S] [--duration S] [--out F.csv]   clocks, SoC / PCB temperature, battery current / voltage
+swkit symbolize REPORT --elf F [--module M]  an Atmosphère crash report -> function + file:line per frame (addr2line)
+swkit macro play FILE [--speed X] [--dry] | macro record FILE [--duration S] [--hz N]
 swkit mux [status|start|stop]                the PC-wide stdio listener (no console needed)
 swkit close                                  close the running title (verifies the close dialog before A)
 swkit ls DIR | get REMOTE LOCAL | put LOCAL REMOTE | rm REMOTE  [--force for protected paths] | crashes [--fetch DIR]
 swkit sync LOCAL_DIR SD_DIR [--dry] [--size-only]   upload only changed files (SHA-256 compared on the console)
 swkit reboot [--entry N --list L] [--dry] [--kipmatch S] [--nand-any] [--chain-ok] [--no-script-presses]
 swkit recover | lease take|release|show | alert [--clear] | bench | install-sysmodule NSP [--reboot]
-global: --console NAME | --host IP [--port P] | --token T
+global: --console NAME[,NAME...] | --host IP [--port P] | --token T
 ```
+
+**Crash reports.** `run` lists `atmosphere/crash_reports/` before the launch and checks it after the app ends. A new report is downloaded into the run folder and symbolized: PC exactly, LR / stack return addresses at offset −4 (the call site), frames of other modules skipped. `addr2line` comes from `$ADDR2LINE`, PATH, `$DEVKITPRO/devkitA64/bin` or next to nxlink. Result: `crash.backtrace` like `"PC: crash_now (source/main.c:35) +0x22c"`. The error dialog ("The software was closed because an error occurred.", screen class `error`) is closed with A, so the next run can start.
+
+**Telemetry (`perf`, `run --perf-every`).** Each sample is one `perfStat` query: CPU / GPU / EMC clocks (clkrst), SoC and PCB temperature (ts), battery %, charger, current and voltage (MAX17050 fuel gauge over i2c), performance mode, running title. No screen capture, no debugger, no memory reads. Off unless asked for. Overhead, measured on the OLED with `tools/nxbench` (3 threads on cores 0-2, ALU + 8 MiB DRAM walk, ~8.2 ms frames, 20 s per arm, 7 runs):
+
+| Arm | Mean frame (µs) | p99 per core (µs) |
+|---|---|---|
+| no telemetry (3 runs) | 8173 / 8178 / 8173 | 9041 – 9385 |
+| `--perf-every 1` (default rate, 2 runs) | 8172 / 8138 | 8750 – 9303 |
+| 10 Hz stress (2 runs) | 8190 / 8180 | 9196 – 9499 |
+
+The differences are within run-to-run noise (±0.4 %). A sample takes ~6 ms of the sysmodule's time on core 3 (where it is pinned; applications get cores 0-2), i.e. 0.6 % of core 3 at 1 Hz.
+
+**Macros.** One step per line, `#` comments:
+```
+press B [ms]          tap (optional hold time)     down B / up B        hold / release
+stick LEFT|RIGHT x y [ms]                          touch x y
+wait S                screen CLASS [timeout]       shot FILE.jpg
+```
+`play` releases every held button and centres both sticks at the end, also on errors or Ctrl+C. `record` polls the console's physical controllers (handheld + players 1-8) at `--hz` (default 30) and writes the same format; taps shorter than the poll interval are kept (the sysmodule reports every button in hid's sample history since the previous poll, so poll at 20 Hz or more).
 Every command prints one JSON object. Exit codes: 0 ok, 1 error, 2 usage, 3 busy (lease / ALERT), 4 timeout, 5 refused (auth, protected path, unexpected screen), 6 not back after a reboot, 7 never went down, 8 connection lost without uptime reset, 9 unreachable, 10 reboot guard refused (NAND / stock entry / kip / reboot chain), 11 back but not on HOME with the launch tile (ALERT written).
 
 Environment: `SWITCH_HOST`, `SWITCH_PORT`, `SWITCH_CONSOLE`, `SWITCH_CONSOLES`, `SWITCH_TOKEN`, `SWITCH_OWNER` (lease owner id), `SWITCH_KIT_STATE` (leases, ALERTs, frames, run folders, `nxmux/` registrations + `mux.log`), `NXLINK` / `DEVKITPRO`, `SWITCH_NXMUX_PORT` (tests only; consoles always use 28771).
@@ -112,9 +146,13 @@ click A | press A | release A | setStick LEFT x y | touch x y | touchDraw x1 y1 
 pixelPeek                  -> JPEG as hex (stock-compatible)       pixelPeekBin -> "JPG <n>\n" + n bytes
 screenGrid [W H]           -> "GRID W H\n" + W*H*3 RGB bytes (default 160x90)
 pixelAt x y [x y ...]      -> "RRGGBB ..."                          screenHash -> "HASH <16 hex>"
-screenClass                -> "CLASS black|start|home|dialog|picker|other tile=<n|-1>"
+screenClass                -> "CLASS black|start|home|dialog|picker|lock3|other tile=<n|-1>"
 launchTile N [R|none]      -> "OK pid=.. title=.. ms=.. override=0|1 picker=n" | "ERR ...; no input sent"
-sysinfo                    -> "SYSINFO fw=.. ams=.. hw=.. uptime=.. battery=.. charger=.. perf=.. temp_mc=.. heap_free=.. heap_used=.. title=.."
+sysinfo                    -> "SYSINFO fw=.. ams=.. hw=.. uptime=.. battery=.. charger=.. perf=.. temp_mc=.. heap_free=.. heap_used=.. title=.. launches=.."
+perfStat                   -> "PERF cpu_hz= gpu_hz= emc_hz= soc_mc= pcb_mc= battery= charger= batt_ma= batt_avg_ma= batt_mv= fuel_gauge= perf= launches= title= uptime= us="
+sysCheck                   -> "CHECK sleep_handheld= sleep_console= screen_lock= theme= sd_free= sd_total= launches= uptime="
+netTest IP PORT [WORD]     -> console connects to IP:PORT, sends "nx-autodev netTest WORD" -> "OK connected ms= sent=" | "ERR connect errno="
+inputState                 -> "INPUT buttons=0x.. seen=0x.. lx= ly= rx= ry=" (seen = buttons since the previous inputState)
 fileList DIR [force]       -> "F <size> <name>" / "D - <name>" ... "END <n>"
 fileGet PATH [force]       -> "FILE <n>\n" + n bytes (connection closed on a read error)
 filePut PATH N [force]     -> N raw bytes after the line -> "OK N ..." (written to .tmp, swapped in via .bak)
@@ -142,6 +180,7 @@ Without a token the service is open to the LAN. Files in `sdmc:/config/nx-autode
 | `pixelPeek` fallback, per-client timeouts, line / upload framing checks, leak fix | One bad client or a refused capture no longer breaks the service. |
 | Screen commands (`screenGrid`, `screenClass`, ...) | The console recognises HOME / Start / dialogs / picker itself, in both themes. |
 | `sysinfo`, file commands, `bootInfo`, `rebootTo`, auto-unlock, `launchTile` | Files, health, reboot back to HOME and app launch without touching the console. |
+| `perfStat`, `sysCheck`, `netTest`, `inputState`, launch counter | Telemetry without capture, a settings check, a console → PC firewall test, macro recording, and "reboot before R+A launches start failing". |
 | Token, memory commands off by default, protected paths, 3-client cap, release held buttons on disconnect | Safe to leave running on a shared network and with crashing scripts. |
 
 ### Licence and attribution
