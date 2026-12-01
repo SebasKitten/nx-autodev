@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """swkit - drive a Nintendo Switch running sys-botbase from a PC (scripts and AI agents).
 
-Works with the switch-autodev-kit sysmodule (fast screen grid, sysinfo, SD files, remote reboot) and, with
+Works with the nx-autodev sysmodule (fast screen grid, sysinfo, SD files, remote reboot) and, with
 fallbacks, with stock sys-botbase 2.5. Python 3.8+, standard library only. Every command prints ONE JSON
 object on stdout; progress goes to stderr.
 
@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jpegdc  # noqa: E402
 
-VERSION = "0.3.3"
+VERSION = "0.4.0"
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
@@ -56,13 +56,14 @@ def state_dir() -> Path:
     if os.environ.get("SWITCH_KIT_STATE"):
         return Path(os.environ["SWITCH_KIT_STATE"])
     if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
-        return Path(os.environ["LOCALAPPDATA"]) / "switch-autodev-kit"
-    return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "switch-autodev-kit"
+        return Path(os.environ["LOCALAPPDATA"]) / "nx-autodev"
+    return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "nx-autodev"
 
 
 def load_consoles() -> dict:
     cands = [os.environ.get("SWITCH_CONSOLES"), "consoles.json",
-             str(Path.home() / ".config" / "switch-autodev-kit" / "consoles.json")]
+             str(Path.home() / ".config" / "nx-autodev" / "consoles.json"),
+             str(Path.home() / ".config" / "switch-autodev-kit" / "consoles.json")]   # name before 0.4.0
     for c in cands:
         if c and Path(c).is_file():
             return json.loads(Path(c).read_text(encoding="utf-8"))
@@ -640,7 +641,7 @@ def reboot_cmd(cfg, entry, lst, dry=False, nounlock=False, kipmatch="", hw="", p
 
 
 def to_home(cfg, tile=0, any_home=False, unlock_armed=True, timeout=240, frames_dir=None, script_presses=True):
-    """After a reboot: get to HOME. A only on 'start' frames, A x3 once on 'lock3', R+A on 'picker', HOME to wake 'dark'."""
+    """After a reboot: get to HOME. ZR only on 'start' frames, ZR x3 once on 'lock3', R+A on 'picker', HOME to wake 'dark'."""
     t0 = time.monotonic()
     st = {"screen": "none", "tile": None}
     start_seen = home_wrong = None
@@ -679,16 +680,16 @@ def to_home(cfg, tile=0, any_home=False, unlock_armed=True, timeout=240, frames_
                     start_seen = start_seen or time.monotonic()
                     wait = 8 if (unlock_armed and el < 45) else 0
                     if time.monotonic() - start_seen >= wait and n_a < 8 and time.monotonic() - last_a >= 3:
-                        press(c, "A")
+                        press(c, "ZR")   # unlocks like A, but HOME and dialogs ignore it if the frame was misread
                         n_a += 1
                         last_a = time.monotonic()
-                        log(f"start screen: A ({n_a})")
+                        log(f"start screen: ZR ({n_a})")
                         time.sleep(0.7)
                         continue
                 elif scr == "lock3" and not lock_done:
-                    press(c, "A", times=3, gap_ms=250)
+                    press(c, "ZR", times=3, gap_ms=250)
                     lock_done = True
-                    log("lock screen: A x3")
+                    log("lock screen: ZR x3")
                     time.sleep(3)
                     continue
                 elif scr == "picker" and n_picker < 3:
@@ -1357,7 +1358,7 @@ def build_parser():
     ap.add_argument("--console", help="console name from consoles.json ($SWITCH_CONSOLE)")
     ap.add_argument("--host", help="console IP/hostname ($SWITCH_HOST)")
     ap.add_argument("--port", type=int)
-    ap.add_argument("--token", help="auth token if the console has config/switch-autodev-kit/token ($SWITCH_TOKEN, consoles.json \"token\")")
+    ap.add_argument("--token", help="auth token if the console has config/nx-autodev/token ($SWITCH_TOKEN, consoles.json \"token\")")
     ap.add_argument("--ignore-lease", action="store_true", help="act even if another owner holds the lease (ask first!)")
     ap.add_argument("--ignore-alert", action="store_true", help="act even if an ALERT file exists")
     ap.add_argument("--version", action="version", version=VERSION)
@@ -1397,11 +1398,11 @@ def build_parser():
     p.add_argument("coords", type=int, nargs="+")
     p = sp.add_parser("ls", help="list an SD directory (relative to sdmc:/)")
     p.add_argument("path", nargs="?", default="")
-    p.add_argument("--force", action="store_true", help="allow Nintendo/, emummc/, backup/, config/switch-autodev-kit/")
+    p.add_argument("--force", action="store_true", help="allow Nintendo/, emummc/, backup/, config/nx-autodev/")
     p = sp.add_parser("get", help="download an SD file")
     p.add_argument("remote")
     p.add_argument("local")
-    p.add_argument("--force", action="store_true", help="allow Nintendo/, emummc/, backup/, config/switch-autodev-kit/")
+    p.add_argument("--force", action="store_true", help="allow Nintendo/, emummc/, backup/, config/nx-autodev/")
     p = sp.add_parser("put", help="upload a file to the SD card (atomic rename)")
     p.add_argument("local")
     p.add_argument("remote", help="destination path; ending in / keeps the file name")

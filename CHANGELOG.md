@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 (2026-12-01)
+Renamed **switch-autodev-kit → nx-autodev** (repository, docs, folders). Sysmodule `exefs.nsp` SHA-256 `6352B36A912D111A18AA7E760B55F55026B8C4534A03E2424C6536E62F94DED8`; plus:
+- The unlock presses **ZR** instead of A on the Start screen (sysmodule and `swkit reboot`; also ZR×3 on the HOME-lock screen). Any button unlocks; ZR is ignored on HOME and by the Sleep dialog (both checked on the Erista), so a misclassified frame can no longer launch the selected tile or confirm a dialog.
+- SD folder `sdmc:/config/switch-autodev-kit/` → `sdmc:/config/nx-autodev/` (token, allow_memory, unlock flag + log). At boot the sysmodule moves `token` and `allow_memory` from the old folder if the new one has none, and accepts an `unlock_once` flag in either folder, so the remote update from 0.3.x (whose `rebootTo` writes the old path) still unlocks. Both folders are write- and read-protected.
+- PC state folder `%LOCALAPPDATA%\switch-autodev-kit` → `%LOCALAPPDATA%\nx-autodev` (`~/.local/state/nx-autodev`); leases / ALERT files in the old folder are no longer seen. `~/.config/switch-autodev-kit/consoles.json` is still read as a fallback.
+- `rebootCaps` reports `kit=0.4.0`.
+
 ## 0.3.3 (2026-12-01)
 Remaining review items (docs/REVIEW-2026-12-01.md). Sysmodule (`exefs.nsp` SHA-256 `984C4F69CA802EF2482C888D245A53132DE03130CE1B37D72EA328AA9D554B8D`, tested on Erista with Basic White and Basic Black):
 - Auto-unlock rewritten: screen classified from its layout on the 160×90 grid (start / HOME / dialog / black, theme-independent) instead of JPEG size, run as a state machine in the poll loop (commands keep working during the unlock). Black → HOME click (asleep after boot), start → A, HOME → done; 12–16 s after qlaunch in both themes, no PC presses. 0.3.2's size classifier confirmed the light Sleep dialog in a test; dialogs are now never pressed. New `screenClass` command.

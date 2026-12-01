@@ -272,13 +272,13 @@ class KitOnlyTest(KitTest):
         self.assertEqual(rc, swkit.EXIT_USAGE, r)
 
     def test_read_protected(self):
-        d = os.path.join(self.tmp, "sd", "config", "switch-autodev-kit")
+        d = os.path.join(self.tmp, "sd", "config", "nx-autodev")
         os.makedirs(d, exist_ok=True)
         open(os.path.join(d, "token"), "w").write("secret-token")
-        rc, r = self.sw("get", "config/switch-autodev-kit/token", self.tmp)
+        rc, r = self.sw("get", "config/nx-autodev/token", self.tmp)
         self.assertNotEqual(rc, 0)
         self.assertIn("protected", r["error"])
-        rc, r = self.sw("get", "config/switch-autodev-kit/token", os.path.join(self.tmp, "tok.txt"), "--force")
+        rc, r = self.sw("get", "config/nx-autodev/token", os.path.join(self.tmp, "tok.txt"), "--force")
         self.assertEqual(rc, 0, r)
 
     def test_lease_restored_after_command(self):

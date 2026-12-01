@@ -12,11 +12,11 @@ index 8f907d9..1b65a6e 100644
  
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..65436b0
+index 0000000..c2182c5
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,612 @@
-+// autodev_ext.h - switch-autodev-kit commands (0.3.3). Included by main.c after g_cap_buf / CAP_SIZE.
+@@ -0,0 +1,637 @@
++// autodev_ext.h - nx-autodev commands (0.4.0; called switch-autodev-kit before). Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
 +//
@@ -38,15 +38,15 @@ index 0000000..65436b0
 +//                                   via <path>.bak). A malformed size or an incomplete payload closes the connection.
 +//   fileHash <path> [<path> ...] -> "<sha256 hex|-> <size|-1> <path>" per path, then "END <n> us=<t>"
 +//   fileDel <path> [force]       -> "OK" | "ERR ..."   (files only)
-+//   Writes / deletes under atmosphere/, bootloader/, Nintendo/, emummc/, config/switch-autodev-kit/ and of payload.bin,
++//   Writes / deletes under atmosphere/, bootloader/, Nintendo/, emummc/, config/nx-autodev/ and of payload.bin,
 +//   boot.dat, boot.ini, exosphere.ini, hbmenu.nro need "force"; reads / listings of Nintendo/, emummc/, backup/ and
-+//   config/switch-autodev-kit/ too (fileGet <path> force, fileList <dir> force).
++//   config/nx-autodev/ too (fileGet <path> force, fileList <dir> force).
 +// 0.3.3:
 +//   screenClass                  -> "CLASS black|start|home|dialog|other tile=<n|-1>" (theme-independent, light + dark)
-+//   auth <token>                 -> "OK" (required first when sdmc:/config/switch-autodev-kit/token exists)
++//   auth <token>                 -> "OK" (required first when sdmc:/config/nx-autodev/token exists)
 +//   rebootCaps                   -> also reports kit=<version> auth=0|1 memory=0|1
 +//   Memory peek/poke/pointer/freeze commands answer "ERR memory commands disabled" unless
-+//   sdmc:/config/switch-autodev-kit/allow_memory exists. Max 3 clients (a 4th connection drops the least recently active one),
++//   sdmc:/config/nx-autodev/allow_memory exists. Max 3 clients (a 4th connection drops the least recently active one),
 +//   idle clients are dropped after 10 min, a client that held buttons releases them when it disconnects.
 +#ifndef AUTODEV_EXT_H
 +#define AUTODEV_EXT_H
@@ -133,13 +133,13 @@ index 0000000..65436b0
 +}
 +// writes / deletes need "force": boot chain, system folders, and the kit's own config (token)
 +static int ax_protected(const char* rel) {
-+    static const char* const p[] = { "atmosphere/", "bootloader/", "nintendo/", "emummc/", "config/switch-autodev-kit/",
++    static const char* const p[] = { "atmosphere/", "bootloader/", "nintendo/", "emummc/", "config/nx-autodev/", "config/switch-autodev-kit/",
 +                                     "payload.bin", "boot.dat", "boot.ini", "exosphere.ini", "hbmenu.nro" };
 +    return ax_match(rel, p, sizeof p / sizeof p[0]);
 +}
 +// reads / listings need "force": console-unique data (NAND/key backups, save data, emuMMC) and the auth token
 +static int ax_read_protected(const char* rel) {
-+    static const char* const p[] = { "nintendo/", "emummc/", "backup/", "config/switch-autodev-kit/" };
++    static const char* const p[] = { "nintendo/", "emummc/", "backup/", "config/nx-autodev/", "config/switch-autodev-kit/" };
 +    return ax_match(rel, p, sizeof p / sizeof p[0]);
 +}
 +static int ax_has_force(int argc, char** argv, int from) { for (int i = from; i < argc; i++) if (!strcmp(argv[i], "force")) return 1; return 0; }
@@ -295,13 +295,15 @@ index 0000000..65436b0
 +    return AXS_OTHER;
 +}
 +
-+// ---- unlock_once as a state machine (0.3.3). Flag sdmc:/config/switch-autodev-kit/unlock_once is written by rebootTo
++// ---- unlock_once as a state machine (0.3.3). Flag sdmc:/config/nx-autodev/unlock_once is written by rebootTo
 +// before a reboot; absent = nothing happens. One step at most every 2 s from the main loop, so commands keep working
 +// during the unlock (0.3.2 blocked for up to ~290 s). Presses: HOME on a black frame (wakes the display, at most every
-+// 8 s), A ONLY on a positively classified Start frame. Stops on HOME, an application, 3 non-Start frames after an A,
++// 8 s), ZR (0.4.0; A before) ONLY on a positively classified Start frame. Stops on HOME, an application, 3 non-Start frames after a press,
 +// the press cap or 200 s after qlaunch. 0.3.2 classified by JPEG size, which matched dialogs too (the Sleep dialog is 81 KB).
-+#define UNLOCK_FLAG "/config/switch-autodev-kit/unlock_once"
-+#define UNLOCK_LOG  "/config/switch-autodev-kit/unlock_once.log"
++#define AX_DIR     "/config/nx-autodev"
++#define AX_OLD_DIR "/config/switch-autodev-kit"   // before 0.4.0
++#define UNLOCK_FLAG "/config/nx-autodev/unlock_once"
++#define UNLOCK_LOG  "/config/nx-autodev/unlock_once.log"
 +static struct { int active, stage, pressed, maxp, other, last; u64 t0, tq, step, wake; } ax_un;
 +static u64 ax_ms(u64 t0) { return armTicksToNs(armGetSystemTick() - t0) / 1000000ull; }
 +static void ax_unlock_log(const char* fmt, ...) {
@@ -315,17 +317,22 @@ index 0000000..65436b0
 +}
 +static void ax_unlock_begin(void) {
 +    FsFileSystem* fs = ax_fs(); FsDirEntryType type;
-+    if (!fs || R_FAILED(fsFsGetEntryType(fs, UNLOCK_FLAG, &type)) || type != FsDirEntryType_File) return;
++    if (!fs) return;
++    const char* flag = UNLOCK_FLAG;   // 0.4.0: a pre-rename build (the one that rebooted into this one) writes the old path
++    if (R_FAILED(fsFsGetEntryType(fs, flag, &type)) || type != FsDirEntryType_File) {
++        flag = AX_OLD_DIR "/unlock_once";
++        if (R_FAILED(fsFsGetEntryType(fs, flag, &type)) || type != FsDirEntryType_File) return;
++    }
 +    int maxp = 6; char txt[48]; memset(txt, 0, sizeof txt); FsFile f; u64 got = 0;
-+    if (R_SUCCEEDED(fsFsOpenFile(fs, UNLOCK_FLAG, FsOpenMode_Read, &f))) { fsFileRead(&f, 0, txt, sizeof txt - 1, FsReadOption_None, &got); fsFileClose(&f); }
++    if (R_SUCCEEDED(fsFsOpenFile(fs, flag, FsOpenMode_Read, &f))) { fsFileRead(&f, 0, txt, sizeof txt - 1, FsReadOption_None, &got); fsFileClose(&f); }
 +    const char* m = strstr(txt, "max="); if (m) { int v = atoi(m + 4); if (v >= 1 && v <= 20) maxp = v; }
-+    Result drc = fsFsDeleteFile(fs, UNLOCK_FLAG);   // first: a crash must never repeat this on every boot
++    Result drc = fsFsDeleteFile(fs, flag);   // first: a crash must never repeat this on every boot
 +    memset(&ax_un, 0, sizeof ax_un);
 +    ax_un.active = 1; ax_un.maxp = maxp; ax_un.last = -1; ax_un.t0 = armGetSystemTick();
-+    ax_unlock_log("unlock_once: flag found, delete rc=0x%x, max A presses %d (0.3.3 grid classifier)", (unsigned)drc, maxp);
++    ax_unlock_log("unlock_once: flag %s, delete rc=0x%x, max ZR presses %d (grid classifier)", flag, (unsigned)drc, maxp);
 +}
 +static void ax_unlock_end(const char* why) {
-+    ax_unlock_log("unlock_once: %s; done after %llu ms, %d A presses", why, (unsigned long long)ax_ms(ax_un.t0), ax_un.pressed);
++    ax_unlock_log("unlock_once: %s; done after %llu ms, %d ZR presses", why, (unsigned long long)ax_ms(ax_un.t0), ax_un.pressed);
 +    ax_un.active = 0;
 +}
 +static void ax_unlock_step(void) {
@@ -352,8 +359,8 @@ index 0000000..65436b0
 +    if (cls == AXS_START) {
 +        ax_un.other = 0;
 +        if (ax_un.pressed >= ax_un.maxp) { ax_unlock_end("A press cap reached on the Start screen"); return; }
-+        click(HidNpadButton_A); ax_un.pressed++;
-+        ax_unlock_log("unlock_once: press A %d/%d at %llu ms", ax_un.pressed, ax_un.maxp, (unsigned long long)now);
++        click(HidNpadButton_ZR); ax_un.pressed++;   // 0.4.0: ZR unlocks the Start screen like A, but is ignored by HOME and dialogs
++        ax_unlock_log("unlock_once: press ZR %d/%d at %llu ms", ax_un.pressed, ax_un.maxp, (unsigned long long)now);
 +        return;
 +    }
 +    if (ax_un.pressed && ++ax_un.other >= 3) ax_unlock_end("past the Start screen (not HOME)");
@@ -383,19 +390,37 @@ index 0000000..65436b0
 +    if (fd == g_input_fd) { g_input_fd = -1; ax_release_inputs(); }
 +    if (fd == g_click_fd) g_click_fd = -1;
 +}
-+// Optional shared secret: sdmc:/config/switch-autodev-kit/token (first line, <= 64 chars). Present = every client must send
-+// "auth <token>" first. Memory peek/poke/pointer/freeze commands need sdmc:/config/switch-autodev-kit/allow_memory
++// Optional shared secret: sdmc:/config/nx-autodev/token (first line, <= 64 chars). Present = every client must send
++// "auth <token>" first. Memory peek/poke/pointer/freeze commands need sdmc:/config/nx-autodev/allow_memory
 +// (also creates the freeze thread; without it that 32 KB stack stays on the heap).
++static Result ax_mig_rc[2];
++static void ax_migrate_old_dir(FsFileSystem* fs) {   // 0.4.0 rename: move token / allow_memory from the old folder once
++    static const char* const n[] = { "token", "allow_memory" };
++    fsFsCreateDirectory(fs, "/config"); fsFsCreateDirectory(fs, AX_DIR);
++    for (int i = 0; i < 2; i++) {
++        static char o[FS_MAX_PATH], d[FS_MAX_PATH]; FsDirEntryType t;   // fs IPC reads FS_MAX_PATH bytes per path
++        memset(o, 0, sizeof o); memset(d, 0, sizeof d);
++        snprintf(o, sizeof o, "%s/%s", AX_OLD_DIR, n[i]); snprintf(d, sizeof d, "%s/%s", AX_DIR, n[i]);
++        if (R_SUCCEEDED(fsFsGetEntryType(fs, o, &t)) && t == FsDirEntryType_File && R_FAILED(fsFsGetEntryType(fs, d, &t))) {
++            Result rc = fsFsRenameFile(fs, o, d);
++            ax_mig_rc[i] = rc;
++            ax_unlock_log("migrate: %s -> %s rc=0x%x", o, d, (unsigned)rc);
++        }
++    }
++}
 +static void ax_security_init(void) {
 +    FsFileSystem* fs = ax_fs(); if (!fs) return;
++    ax_migrate_old_dir(fs);
 +    FsFile f; u64 got = 0; char buf[80]; memset(buf, 0, sizeof buf);
-+    if (R_SUCCEEDED(fsFsOpenFile(fs, "/config/switch-autodev-kit/token", FsOpenMode_Read, &f))) {
++    if (R_SUCCEEDED(fsFsOpenFile(fs, "/config/nx-autodev/token", FsOpenMode_Read, &f)) ||
++        R_SUCCEEDED(fsFsOpenFile(fs, AX_OLD_DIR "/token", FsOpenMode_Read, &f))) {   // old folder: migration failed
 +        fsFileRead(&f, 0, buf, sizeof buf - 1, FsReadOption_None, &got); fsFileClose(&f);
 +        int n = 0; while (n < 64 && buf[n] > ' ' && buf[n] < 127) n++;
 +        if (n >= 8) { memcpy(ax_token, buf, n); ax_token[n] = 0; ax_token_len = n; }   // shorter tokens are ignored
 +    }
 +    FsDirEntryType t;
-+    ax_mem_allowed = R_SUCCEEDED(fsFsGetEntryType(fs, "/config/switch-autodev-kit/allow_memory", &t)) && t == FsDirEntryType_File;
++    ax_mem_allowed = (R_SUCCEEDED(fsFsGetEntryType(fs, "/config/nx-autodev/allow_memory", &t)) && t == FsDirEntryType_File) ||
++                     (R_SUCCEEDED(fsFsGetEntryType(fs, AX_OLD_DIR "/allow_memory", &t)) && t == FsDirEntryType_File);
 +}
 +static int ax_is_mem_cmd(const char* c) {
 +    return !strncmp(c, "peek", 4) || !strncmp(c, "poke", 4) || !strncmp(c, "pointer", 7) || !strncmp(c, "freeze", 6) || !strcmp(c, "unFreeze");
@@ -412,7 +437,7 @@ index 0000000..65436b0
 +        return 1;
 +    }
 +    if (ax_token_len && !(c && c->authed) && strcmp(argv[0], "getVersion")) { printf("ERR auth required\n"); return 1; }
-+    if (!ax_mem_allowed && ax_is_mem_cmd(argv[0])) { printf("ERR memory commands disabled (create config/switch-autodev-kit/allow_memory)\n"); return 1; }
++    if (!ax_mem_allowed && ax_is_mem_cmd(argv[0])) { printf("ERR memory commands disabled (create config/nx-autodev/allow_memory)\n"); return 1; }
 +    if (!strcmp(argv[0], "press") || !strcmp(argv[0], "setStick")) g_input_fd = g_client_fd;
 +    if (!strcmp(argv[0], "clickSeq")) g_click_fd = g_client_fd;
 +    return 0;
@@ -824,7 +849,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..fcc657f 100644
+index 92e6283..1971784 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -890,7 +915,7 @@ index 92e6283..fcc657f 100644
          return 0;
 +    if (ax_gate(argc, argv))   // 0.3.3: optional auth token, memory-command gate, input ownership
 +        return 0;
-+    if (ax_cmd(argc, argv))   // switch-autodev-kit commands (screen grid, binary capture, sysinfo, SD files)
++    if (ax_cmd(argc, argv))   // nx-autodev commands (screen grid, binary capture, sysinfo, SD files)
 +        return 0;
  
 +    // lowmem addition: reboot from the sysmodule (no applet launch, so it works at any R+A launch count). Logic = reboot_core.h.
@@ -898,7 +923,7 @@ index 92e6283..fcc657f 100644
 +    //   rebootTo <entry> <list> [dry] [nounlock] [payload] [kipmatch=<s>] [hw=erista|mariko]   (Erista: plain spsmShutdown reboot when hekate autoboots that entry; payload = old bpc:ams route)
 +    if (!strcmp(argv[0], "rebootCaps"))
 +    {
-+        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%llu kit=0.3.3 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
++        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%llu kit=0.4.0 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
 +        return 0;
 +    }
 +    if (!strcmp(argv[0], "rebootTo"))
@@ -1045,7 +1070,7 @@ index 92e6283..fcc657f 100644
  
      flashLed();
  
-+    ax_unlock_begin();   // no-op unless sdmc:/config/switch-autodev-kit/unlock_once exists; steps run from the loop below
++    ax_unlock_begin();   // no-op unless sdmc:/config/nx-autodev/unlock_once exists; steps run from the loop below
 +    u64 last_reap = armGetSystemTick();
 +
      while (true)
@@ -1141,13 +1166,13 @@ index 92e6283..fcc657f 100644
          clickToken = 0;
 diff --git a/sys-botbase/source/reboot_core.h b/sys-botbase/source/reboot_core.h
 new file mode 100644
-index 0000000..10944bf
+index 0000000..6c3ce87
 --- /dev/null
 +++ b/sys-botbase/source/reboot_core.h
 @@ -0,0 +1,273 @@
 +// reboot_core.h - reboot logic of the custom sys-botbase build
 +// ("rebootTo" command, no applet launch needed). Nothing on the SD is modified except the
-+// optional sdmc:/config/switch-autodev-kit/unlock_once flag. Caller must have fsdevMountSdmc()'d. Formats follow hekate's public source (boot config ini, RTC reboot reason).
++// optional sdmc:/config/nx-autodev/unlock_once flag. Caller must have fsdevMountSdmc()'d. Formats follow hekate's public source (boot config ini, RTC reboot reason).
 +#ifndef REBOOT_CORE_H
 +#define REBOOT_CORE_H
 +#include <switch.h>
@@ -1308,11 +1333,11 @@ index 0000000..10944bf
 +
 +
 +// unlock-once flag: the custom sys-botbase presses A on the HOME lock screen once after the next boot
-+// when sdmc:/config/switch-autodev-kit/unlock_once exists (it deletes the flag first). Written only when every reboot check has passed.
++// when sdmc:/config/nx-autodev/unlock_once exists (it deletes the flag first). Written only when every reboot check has passed.
 +static void write_unlock_flag(int nounlock) {
 +    if (nounlock) { printf("[reboot] nounlock=1: no unlock_once flag\n"); return; }
-+    mkdir("sdmc:/config", 0777); mkdir("sdmc:/config/switch-autodev-kit", 0777);
-+    FILE* f = fopen("sdmc:/config/switch-autodev-kit/unlock_once", "w");
++    mkdir("sdmc:/config", 0777); mkdir("sdmc:/config/nx-autodev", 0777);
++    FILE* f = fopen("sdmc:/config/nx-autodev/unlock_once", "w");
 +    if (!f) { printf("[reboot] unlock_once flag: cannot create (continuing)\n"); return; }
 +    fputs("max=3\n", f); fclose(f);
 +    printf("[reboot] unlock_once flag written\n");

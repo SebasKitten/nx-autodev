@@ -3,7 +3,7 @@
 
   python mock_botbase.py [--port 6000] [--title TID] [--jpeg frame.jpg] [--sd DIR] [--stock]
 
-Default: behaves like the switch-autodev-kit build (replies immediately, screenGrid / pixelAt / screenHash /
+Default: behaves like the nx-autodev build (replies immediately, screenGrid / pixelAt / screenHash /
 pixelPeekBin / sysinfo / fileList / fileGet / filePut / fileHash / fileDel / rebootCaps / `rebootTo ... dry`).
 --stock: behaves like stock sys-botbase 2.5 (replies only after the next line, no extension commands).
 --jpeg: frame served by pixelPeek / pixelPeekBin / screenGrid (default: a 1x1 white JPEG).
@@ -30,9 +30,9 @@ JPEG_1PX = bytes.fromhex(
     "75767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1"
     "e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda0008010100003f00fbfcffd9")
 T0 = time.time()
-PROTECTED = ("atmosphere/", "bootloader/", "nintendo/", "emummc/", "config/switch-autodev-kit/",
+PROTECTED = ("atmosphere/", "bootloader/", "nintendo/", "emummc/", "config/nx-autodev/", "config/switch-autodev-kit/",
              "payload.bin", "boot.dat", "boot.ini", "exosphere.ini", "hbmenu.nro")
-READ_PROTECTED = ("nintendo/", "emummc/", "backup/", "config/switch-autodev-kit/")
+READ_PROTECTED = ("nintendo/", "emummc/", "backup/", "config/nx-autodev/", "config/switch-autodev-kit/")
 
 
 class State:
@@ -135,7 +135,7 @@ class Handler(socketserver.StreamRequestHandler):
                 reply("SYSINFO fw=22.5.0 ams=1.10.0 hw=mariko uptime=%d battery=100 charger=1 perf=0 temp_mc=40000 "
                       "heap_free=70000 heap_used=1270000 title=%s" % (int(time.time() - T0 + 600), (State.title or "0" * 16).lower()))
             elif cmd == "rebootCaps":
-                reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%d kit=0.3.3 auth=%d memory=0"
+                reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%d kit=0.4.0 auth=%d memory=0"
                       % (int(time.time() - T0 + 600), 1 if State.token else 0))
             elif cmd == "screenClass":
                 import swkit
