@@ -1,4 +1,4 @@
-"""Offline tests: swkit + jpegdc against tools/mock_botbase.py.  Run: python -m unittest discover -s tests"""
+"""Offline tests: swkit against tools/mock_botbase.py.  Run: python -m unittest discover -s tests"""
 import contextlib
 import io
 import json
@@ -9,7 +9,6 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
-import jpegdc  # noqa: E402
 import mock_botbase  # noqa: E402
 import swkit  # noqa: E402
 
@@ -38,28 +37,6 @@ def paint(g, x0, y0, x1, y1, rgb):
         for x in range(x0 // 8, (x1 + 7) // 8):
             i = (y * 160 + x) * 3
             g[i:i + 3] = bytes(rgb)
-
-
-class DecoderTest(unittest.TestCase):
-    def check(self, name, max_mean):
-        w, h, rgb = jpegdc.decode(open(os.path.join(DATA, name + ".jpg"), "rb").read())
-        ref = open(os.path.join(DATA, name + ".ref.rgb"), "rb").read()   # ffmpeg area downscale = exact 8x8 means
-        self.assertEqual((w, h, len(rgb)), (160, 90, len(ref)))
-        mean = sum(abs(a - b) for a, b in zip(rgb, ref)) / len(ref)
-        self.assertLess(mean, max_mean, name)
-
-    def test_444(self):
-        self.check("testsrc_444", 0.5)
-
-    def test_422(self):
-        self.check("testsrc_422", 0.5)
-
-    def test_420(self):
-        self.check("testsrc_420", 3.0)   # chroma is 16x16 there, the reference averages full-res chroma
-
-    def test_rejects_garbage(self):
-        with self.assertRaises(jpegdc.JpegError):
-            jpegdc.decode(b"not a jpeg")
 
 
 class ClassifierTest(unittest.TestCase):
@@ -107,18 +84,15 @@ class ClassifierTest(unittest.TestCase):
         self.assertEqual(swkit.hamming(a, a), 0)
 
 
-class KitTest(unittest.TestCase):
-    stock = False
-
+class KitBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
-        jpeg = open(os.path.join(DATA, "testsrc_420.jpg"), "rb").read()
-        cls.srv, cls.port = mock_botbase.start_in_thread(jpeg=jpeg, stock=cls.stock, sd=os.path.join(cls.tmp, "sd"))
+        cls.srv, cls.port = mock_botbase.start_in_thread(sd=os.path.join(cls.tmp, "sd"))
         os.makedirs(os.path.join(cls.tmp, "sd"), exist_ok=True)
         cls.env = {"SWITCH_KIT_STATE": os.path.join(cls.tmp, "state"), "SWITCH_OWNER": "tester"}
         cls.base = ["--host", "127.0.0.1", "--port", str(cls.port)]
-        swkit._NO_EXT.clear()
+        swkit._KIT.clear()
 
     @classmethod
     def tearDownClass(cls):
@@ -129,10 +103,13 @@ class KitTest(unittest.TestCase):
         e.update(env or {})
         return run(self.base + list(a), e)
 
+
+class KitTest(KitBase):
     def test_info(self):
         rc, r = self.sw("info")
         self.assertEqual(rc, 0, r)
-        self.assertEqual(r["kit"], not self.stock)
+        self.assertTrue(r["kit"])
+        self.assertTrue(r["supported"])
         self.assertIsNone(r["title_id"])
 
     def test_shot_and_grid(self):
@@ -149,7 +126,7 @@ class KitTest(unittest.TestCase):
     def test_screen_and_wait(self):
         rc, r = self.sw("screen")
         self.assertEqual(rc, 0, r)
-        self.assertIn(r["screen"], ("dark", "other"))   # testsrc2 is mostly dark
+        self.assertEqual(r["screen"], "dark")   # mock default grid is black
         rc, r = self.sw("wait", "--hash", r["hash"], "--timeout", "3")
         self.assertEqual((rc, r["matched"]), (0, "hash"), r)
         rc, r = self.sw("wait", "--screen", "home", "--timeout", "1")
@@ -195,50 +172,6 @@ class KitTest(unittest.TestCase):
         rc, r = self.sw("press", "B")
         self.assertEqual(rc, 0, r)
 
-
-def _info(boot, *entries):
-    return swkit.parse_boot_info(["BOOT " + boot] + ["ENTRY " + e for e in entries] + ["END %d" % len(entries)])
-
-
-class RebootPlanTest(unittest.TestCase):
-    def test_plain_reboot_when_autoboot_matches(self):
-        p = swkit.plan_reboot(_info("hw=erista mode=sys autoboot=1 autoboot_list=0 reboot_payload=hekate reboot_fn=payload emummc_ini=0",
-                                    "list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW sysMMC"))
-        self.assertEqual(p["recommended"]["entry"], 0)
-        self.assertIsNone(p["question"])
-        self.assertTrue(p["chain_ok"])
-
-    def test_emunand_user_never_gets_sysnand_entry(self):
-        p = swkit.plan_reboot(_info("hw=mariko mode=emu autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=1",
-                                    "list=0 n=1 nand=sys forced=1 stock=0 kips=- name=CFW sysMMC",
-                                    "list=0 n=2 nand=emu forced=0 stock=0 kips=- name=CFW emuMMC",
-                                    "list=0 n=3 nand=sys forced=0 stock=1 kips=- name=Stock"))
-        self.assertEqual((p["recommended"]["entry"], p["recommended"]["list"]), (2, 0))   # autoboot is sysMMC: not usable
-
-    def test_no_kip_needed_and_kip_opt_in(self):
-        info = _info("hw=mariko mode=sys autoboot=0 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
-                     "list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW",
-                     "list=0 n=2 nand=sys forced=0 stock=0 kips=hoc.kip name=CFW OC")
-        p = swkit.plan_reboot(info)
-        self.assertIsNone(p["recommended"])                     # two candidates, no autoboot: ask the user
-        self.assertIn("ask the user", p["question"])
-        p = swkit.plan_reboot(info, kipmatch="hoc")
-        self.assertEqual(p["recommended"]["entry"], 2)
-
-    def test_erista_broken_chain(self):
-        p = swkit.plan_reboot(_info("hw=erista mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=normal emummc_ini=0",
-                                    "list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW"))
-        self.assertFalse(p["chain_ok"])
-        self.assertEqual(len(p["warnings"]), 2)
-
-    def test_erista_entry_must_be_autoboot(self):
-        p = swkit.plan_reboot(_info("hw=erista mode=sys autoboot=1 autoboot_list=0 reboot_payload=hekate reboot_fn=payload emummc_ini=0",
-                                    "list=0 n=1 nand=sys forced=0 stock=0 kips=- name=A", "list=0 n=2 nand=sys forced=0 stock=0 kips=- name=B"),
-                              entry=2)
-        self.assertIn("autoboot", p["question"])
-
-
-class KitOnlyTest(KitTest):
     def test_setup_saves_console(self):
         cj = os.path.join(self.tmp, "consoles_setup.json")
         rc, r = self.sw("setup", "--save", "mybox", env={"SWITCH_CONSOLES": cj})
@@ -291,7 +224,7 @@ class KitOnlyTest(KitTest):
         rc, r = self.sw("sync", src, "switch/game")
         self.assertEqual((rc, len(r["uploaded"]), r["unchanged"]), (0, 3, 0), r)
         rc, r = self.sw("sync", src, "switch/game")
-        self.assertEqual((rc, r["uploaded"], r["unchanged"], r["compare"]), (0, [], 3, "sha256"), r)
+        self.assertEqual((rc, r["uploaded"], r["unchanged"], r["trusted_by_manifest"]), (0, [], 3, 3), r)
         open(os.path.join(src, "data", "b.pak"), "wb").write(b"c" * 1000)   # same size, new content
         rc, r = self.sw("sync", src, "switch/game", "--dry")
         self.assertEqual(r["would_upload"], ["switch/game/data/b.pak"], r)
@@ -300,10 +233,61 @@ class KitOnlyTest(KitTest):
         rc, r = self.sw("sync", src, "switch/game")
         self.assertEqual(r["uploaded"], ["switch/game/data/b.pak"], r)
         self.assertEqual(open(os.path.join(self.tmp, "sd", "switch", "game", "data", "b.pak"), "rb").read(), b"c" * 1000)
-        open(os.path.join(src, "bad name.bin"), "wb").write(b"1")
+        open(os.path.join(src, "with space.bin"), "wb").write(b"1")   # 0.5.1: spaces travel as %20
         rc, r = self.sw("sync", src, "switch/game")
-        self.assertEqual(rc, swkit.EXIT_USAGE, r)
-        os.remove(os.path.join(src, "bad name.bin"))
+        self.assertEqual((rc, r["uploaded"]), (0, ["switch/game/with space.bin"]), r)
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "sd", "switch", "game", "with space.bin")))
+        rc, r = self.sw("sync", src, "switch/game")   # manifest: nothing hashed on the console
+        self.assertEqual((r["uploaded"], r["unchanged"], r["trusted_by_manifest"]), ([], 4, 4), r)
+        rc, r = self.sw("sync", src, "switch/game", "--verify")
+        self.assertEqual((r["compare"], r["trusted_by_manifest"], r["unchanged"]), ("sha256", 0, 4), r)
+        open(os.path.join(self.tmp, "sd", "switch", "game", "stale.bin"), "wb").write(b"old")
+        rc, r = self.sw("sync", src, "switch/game")
+        self.assertEqual(r["remote_only"], ["switch/game/stale.bin"], r)
+        rc, r = self.sw("sync", src, "switch/game", "--delete")
+        self.assertEqual(r["deleted"], ["switch/game/stale.bin"], r)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "sd", "switch", "game", "stale.bin")))
+
+
+    def test_large_get_streams(self):
+        src = os.path.join(self.tmp, "big.bin")
+        data = os.urandom(1 << 20) * 24   # 24 MiB: the old bytes += buffer was quadratic here
+        open(src, "wb").write(data)
+        rc, r = self.sw("put", src, "switch/big.bin")
+        self.assertEqual(rc, 0, r)
+        dest = os.path.join(self.tmp, "big_back.bin")
+        rc, r = self.sw("get", "switch/big.bin", dest)
+        self.assertEqual(rc, 0, r)
+        import hashlib
+        self.assertEqual((r["bytes"], r["sha256"]), (len(data), hashlib.sha256(data).hexdigest()))
+        self.assertEqual(open(dest, "rb").read(), data)
+        self.assertFalse(os.path.exists(dest + ".part"))
+
+    def test_spaces_and_percent_in_paths(self):
+        src = os.path.join(self.tmp, "my file.txt")
+        open(src, "wb").write(b"hello")
+        rc, r = self.sw("put", src, "switch/dir with space/100% done.txt")
+        self.assertEqual(rc, 0, r)
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "sd", "switch", "dir with space", "100% done.txt")))
+        rc, r = self.sw("ls", "switch/dir with space")
+        self.assertEqual([e["name"] for e in r["entries"]], ["100% done.txt"], r)
+        rc, r = self.sw("get", "switch/dir with space/100% done.txt", os.path.join(self.tmp, "back.txt"))
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(open(os.path.join(self.tmp, "back.txt"), "rb").read(), b"hello")
+
+    def test_protected_put_refused_before_payload(self):
+        import socket
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=3)
+        s.sendall(b"filePut atmosphere/x.bin 5\r\n")   # no payload sent: the refusal must not wait for it
+        data = b""
+        while True:
+            d = s.recv(4096)
+            if not d:
+                break
+            data += d
+        s.close()
+        self.assertIn(b"protected", data)
+        self.assertIn(b"connection closed", data)
 
     def test_put_reports_device_timing(self):
         src = os.path.join(self.tmp, "t.bin")
@@ -314,7 +298,7 @@ class KitOnlyTest(KitTest):
     def test_bad_sd_paths_rejected(self):
         src = os.path.join(self.tmp, "t.bin")
         open(src, "wb").write(b"1")
-        for argv in (["put", src, "switch/a b.bin"], ["get", "../x", self.tmp], ["rm", "/abs"], ["ls", "a:b"]):
+        for argv in (["get", "../x", self.tmp], ["rm", "/abs"], ["ls", "a:b"], ["put", src, "switch/a\tb.bin"]):
             rc, r = self.sw(*argv)
             self.assertEqual(rc, swkit.EXIT_USAGE, (argv, r))
 
@@ -391,6 +375,48 @@ class KitOnlyTest(KitTest):
         rc, r = self.sw("bench", "--reps", "2")
         self.assertEqual(rc, 0, r)
         self.assertIn("grid", r["results"])
+
+
+def _info(boot, *entries):
+    return swkit.parse_boot_info(["BOOT " + boot] + ["ENTRY " + e for e in entries] + ["END %d" % len(entries)])
+
+
+class RebootPlanTest(unittest.TestCase):
+    def test_plain_reboot_when_autoboot_matches(self):
+        p = swkit.plan_reboot(_info("hw=erista mode=sys autoboot=1 autoboot_list=0 reboot_payload=hekate reboot_fn=payload emummc_ini=0",
+                                    "list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW sysMMC"))
+        self.assertEqual(p["recommended"]["entry"], 0)
+        self.assertIsNone(p["question"])
+        self.assertTrue(p["chain_ok"])
+
+    def test_emunand_user_never_gets_sysnand_entry(self):
+        p = swkit.plan_reboot(_info("hw=mariko mode=emu autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=1",
+                                    "list=0 n=1 nand=sys forced=1 stock=0 kips=- name=CFW sysMMC",
+                                    "list=0 n=2 nand=emu forced=0 stock=0 kips=- name=CFW emuMMC",
+                                    "list=0 n=3 nand=sys forced=0 stock=1 kips=- name=Stock"))
+        self.assertEqual((p["recommended"]["entry"], p["recommended"]["list"]), (2, 0))   # autoboot is sysMMC: not usable
+
+    def test_no_kip_needed_and_kip_opt_in(self):
+        info = _info("hw=mariko mode=sys autoboot=0 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
+                     "list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW",
+                     "list=0 n=2 nand=sys forced=0 stock=0 kips=hoc.kip name=CFW OC")
+        p = swkit.plan_reboot(info)
+        self.assertIsNone(p["recommended"])                     # two candidates, no autoboot: ask the user
+        self.assertIn("ask the user", p["question"])
+        p = swkit.plan_reboot(info, kipmatch="hoc")
+        self.assertEqual(p["recommended"]["entry"], 2)
+
+    def test_erista_broken_chain(self):
+        p = swkit.plan_reboot(_info("hw=erista mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=normal emummc_ini=0",
+                                    "list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW"))
+        self.assertFalse(p["chain_ok"])
+        self.assertEqual(len(p["warnings"]), 2)
+
+    def test_erista_entry_must_be_autoboot(self):
+        p = swkit.plan_reboot(_info("hw=erista mode=sys autoboot=1 autoboot_list=0 reboot_payload=hekate reboot_fn=payload emummc_ini=0",
+                                    "list=0 n=1 nand=sys forced=0 stock=0 kips=- name=A", "list=0 n=2 nand=sys forced=0 stock=0 kips=- name=B"),
+                              entry=2)
+        self.assertIn("autoboot", p["question"])
 
 
 FAKE_NXLINK = r'''
@@ -483,7 +509,7 @@ class MuxTest(unittest.TestCase):
         self.assertEqual(r["registered"]["127.0.0.1"], {"log": logs["127.0.0.1"], "closed": True})
 
     def test_run_through_mux(self):
-        srv, port = mock_botbase.start_in_thread(jpeg=open(os.path.join(DATA, "testsrc_420.jpg"), "rb").read())
+        srv, port = mock_botbase.start_in_thread()
         fake = os.path.join(self.tmp, "fake_nxlink.py")
         open(fake, "w").write(FAKE_NXLINK)
         nro = os.path.join(self.tmp, "app.nro")
@@ -504,7 +530,7 @@ class MuxTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.env["SWITCH_KIT_STATE"], "nxmux", "127.0.0.1.target")))
 
     def test_run_stdio_none_still_uses_s(self):
-        srv, port = mock_botbase.start_in_thread(jpeg=open(os.path.join(DATA, "testsrc_420.jpg"), "rb").read())
+        srv, port = mock_botbase.start_in_thread()
         fake = os.path.join(self.tmp, "fake_nxlink2.py")
         open(fake, "w").write(FAKE_NXLINK.replace("import os,", "import os, json,").replace(
             'print("Sending', 'open(os.environ["FAKE_ARGS"], "w").write(" ".join(sys.argv[1:]))\nprint("Sending'))
@@ -561,7 +587,7 @@ for a in addrs:
 '''
 
 
-class DevAidsTest(KitTest):
+class DevAidsTest(KitBase):
     """0.5.0: telemetry, doctor, wake, macros, crash symbolization, multi-console fan-out (against the mock)."""
 
     def setUp(self):
@@ -651,6 +677,12 @@ class DevAidsTest(KitTest):
         self.assertTrue(all(x["ok"] for x in r["results"].values()))
         self.assertEqual(r["results"]["a"]["console"], "a")
 
+    def test_fan_out_paths_per_console(self):
+        args = swkit.build_parser().parse_args(["shot", "out/s.jpg"])
+        self.assertEqual(swkit._fan_paths(args)["out/s.jpg"]("oled"), str(swkit.Path("out/s.oled.jpg")))
+        args = swkit.build_parser().parse_args(["run", "app.nro", "--out", "runs"])
+        self.assertEqual(swkit._fan_paths(args)["runs"]("erista"), str(swkit.Path("runs") / "erista"))
+
 
 class AuthTest(unittest.TestCase):
     @classmethod
@@ -699,12 +731,19 @@ class UnreachableTest(unittest.TestCase):
         self.assertEqual(rc, swkit.EXIT_UNREACHABLE, r)
 
 
-class StockTest(KitTest):
-    """Same core commands against a stock-like sys-botbase (no extension commands, fence-flushed replies)."""
-    stock = True
+class OldKitTest(KitBase):
+    def tearDown(self):
+        mock_botbase.State.kit = "0.5.1"
+        swkit._KIT.clear()
 
-
-del KitTest   # only run the concrete subclasses
+    def test_old_sysmodule_refused(self):
+        mock_botbase.State.kit = "0.5.0"
+        swkit._KIT.clear()
+        rc, r = self.sw("sysinfo")
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+        self.assertIn("0.5.1", r["error"])
+        rc, r = self.sw("info")   # info still answers and says it is unsupported
+        self.assertEqual((rc, r["supported"]), (0, False), r)
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,22 +1,22 @@
 diff --git a/sys-botbase/source/args.c b/sys-botbase/source/args.c
-index 8f907d9..1b65a6e 100644
+index 8f907d9..3dc6661 100644
 --- a/sys-botbase/source/args.c
 +++ b/sys-botbase/source/args.c
 @@ -17,6 +17,7 @@ int parseArgs(char* origargstr, int (*callback)(int, char**))
  
      if (argc == 0)
      {
-+        free(argstr);   /* lowmem: was leaked on every empty line (the client's flush fence) */
++        free(argstr);   /* nx-autodev: was leaked on every empty line */
          return (*callback)(argc, NULL);
      }
  
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..e781d22
+index 0000000..0516a76
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,824 @@
-+// autodev_ext.h - nx-autodev commands (0.5.0; called switch-autodev-kit before). Included by main.c after g_cap_buf / CAP_SIZE.
+@@ -0,0 +1,853 @@
++// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
 +//
@@ -29,13 +29,15 @@ index 0000000..e781d22
 +// System:
 +//   sysinfo                      -> one line key=value: fw, ams, hw, uptime, battery, charger, perf (0 handheld / 1 docked),
 +//                                   temp_mc (internal, milli-C), heap_free, heap_used, title
-+// SD card (paths relative to sdmc:/, no "..", no leading "/"):
++// SD card (paths relative to sdmc:/, no "..", no leading "/"; %XX escapes allowed, e.g. a space as %20 and '%' as %25;
++// replies print names decoded):
 +//   fileList <dir>               -> "F <size> <name>" / "D - <name>" lines, then "END <count>"   | "ERR ..."
 +//   fileGet <path>               -> "FILE <n>\n" + n bytes                                      | "ERR ..."
 +//   filePut <path> <size> [force]-> the client sends <size> raw bytes right after the line; written to <path>.tmp, then
 +//                                   renamed over <path>.  -> "OK <size> total_us=.. rx_us=.. wait_us=.. wr_us=.. alloc_us=.. thread=0|1"
 +//                                   (direct fs writes; recv and SD write overlap on two buffer halves; the old file is swapped
-+//                                   via <path>.bak). A malformed size or an incomplete payload closes the connection.
++//                                   via <path>.bak). Size up to 1 TiB. A malformed size, a bad or protected path (answered
++//                                   before the payload) or an incomplete payload closes the connection.
 +//   fileHash <path> [<path> ...] -> "<sha256 hex|-> <size|-1> <path>" per path, then "END <n> us=<t>"
 +//   fileDel <path> [force]       -> "OK" | "ERR ..."   (files only)
 +//   Writes / deletes under atmosphere/, bootloader/, Nintendo/, emummc/, config/nx-autodev/ and of payload.bin,
@@ -52,7 +54,8 @@ index 0000000..e781d22
 +//                                   fuel_gauge=0|1 perf= launches= title= uptime= us=" (batt_ma < 0 = discharging)
 +//   sysCheck                     -> "CHECK sleep_handheld= sleep_console= screen_lock= theme= sd_free= sd_total= launches= uptime="
 +//   netTest <ip> <port> [word]   -> the console connects to <ip>:<port> and sends "nx-autodev netTest <word>"; "OK connected ms=.." | "ERR .."
-+//   inputState                   -> "INPUT buttons=0x.. lx= ly= rx= ry=" (physical controllers OR-ed; for macro recording)
++//   inputState                   -> "INPUT buttons=0x.. seen=0x.. lx= ly= rx= ry=" (physical controllers OR-ed; seen = every
++//                                   button in hid's sample history since the previous inputState; for macro recording)
 +//   sysinfo also reports launches= (application launches since boot)
 +//   Memory peek/poke/pointer/freeze commands answer "ERR memory commands disabled" unless
 +//   sdmc:/config/nx-autodev/allow_memory exists. Max 3 clients (a 4th connection drops the least recently active one),
@@ -103,7 +106,7 @@ index 0000000..e781d22
 +    return ax_rc ? -1 : 0;
 +}
 +
-+static void ax_hex_out(const u8* p, u64 n) {   // fast hex writer (pixelPeek): 4 KB chunks instead of one printf per byte
++static void ax_hex_out(const u8* p, u64 n) {   // fast hex writer (upstream pixelPeek format): 4 KB chunks instead of one printf per byte
 +    static const char hx[] = "0123456789ABCDEF";
 +    char out[4096];
 +    while (n) {
@@ -120,7 +123,29 @@ index 0000000..e781d22
 +    if (!ax_sd_ok) { if (R_SUCCEEDED(fsInitialize()) && R_SUCCEEDED(fsdevMountSdmc())) ax_sd_ok = 1; }   // kept mounted (one fs session)
 +    return ax_sd_ok;
 +}
-+static int ax_path(const char* rel, char* out, size_t sz) {   // 1 = ok
++// 0.5.1: paths in file commands may carry %XX escapes (space = %20, '%' = %25), decoded in place; 0 = invalid escape or
++// a control character after decoding.
++static int ax_unesc(char* s) {
++    char* o = s;
++    for (const char* i = s; *i; i++) {
++        int c = (unsigned char)*i;
++        if (c == '%') {
++            int v = 0;
++            for (int k = 1; k <= 2; k++) {
++                char h = i[k]; v <<= 4;
++                if (h >= '0' && h <= '9') v |= h - '0'; else if (h >= 'a' && h <= 'f') v |= h - 'a' + 10;
++                else if (h >= 'A' && h <= 'F') v |= h - 'A' + 10; else return 0;
++            }
++            c = v; i += 2;
++        }
++        if (c < 32 || c == 127) return 0;
++        *o++ = (char)c;
++    }
++    *o = 0;
++    return 1;
++}
++static int ax_path(char* rel, char* out, size_t sz) {   // 1 = ok; decodes %XX escapes in rel first
++    if (!rel || !ax_unesc(rel)) return 0;
 +    if (!rel || !rel[0] || rel[0] == '/' || strstr(rel, "..") || strchr(rel, '\\') || strchr(rel, ':')) return 0;
 +    size_t n = strlen(rel);
 +    if (n + 16 > FS_MAX_PATH || n + 7 > sz) return 0;   // room for "sdmc:/" and ".tmp" / ".bak" (no silent truncation)
@@ -142,13 +167,13 @@ index 0000000..e781d22
 +}
 +// writes / deletes need "force": boot chain, system folders, and the kit's own config (token)
 +static int ax_protected(const char* rel) {
-+    static const char* const p[] = { "atmosphere/", "bootloader/", "nintendo/", "emummc/", "config/nx-autodev/", "config/switch-autodev-kit/",
++    static const char* const p[] = { "atmosphere/", "bootloader/", "nintendo/", "emummc/", "config/nx-autodev/",
 +                                     "payload.bin", "boot.dat", "boot.ini", "exosphere.ini", "hbmenu.nro" };
 +    return ax_match(rel, p, sizeof p / sizeof p[0]);
 +}
 +// reads / listings need "force": console-unique data (NAND/key backups, save data, emuMMC) and the auth token
 +static int ax_read_protected(const char* rel) {
-+    static const char* const p[] = { "nintendo/", "emummc/", "backup/", "config/nx-autodev/", "config/switch-autodev-kit/" };
++    static const char* const p[] = { "nintendo/", "emummc/", "backup/", "config/nx-autodev/" };
 +    return ax_match(rel, p, sizeof p / sizeof p[0]);
 +}
 +static int ax_has_force(int argc, char** argv, int from) { for (int i = from; i < argc; i++) if (!strcmp(argv[i], "force")) return 1; return 0; }
@@ -156,6 +181,24 @@ index 0000000..e781d22
 +static int ax_recv_exact(int fd, u8* dst, u64 n) {
 +    u64 got = 0;
 +    while (got < n) { ssize_t r = recv(fd, dst + got, (size_t)(n - got), 0); if (r <= 0) return 0; got += (u64)r; }
++    return 1;
++}
++// 0.5.1: bulk send that can never wedge the main loop. A single blocking send() of more than the socket's TX buffer
++// (libnx default max 256 KB) could block forever inside bsd (fileGet stalled after 1-5 chunks of 500 KB on both consoles,
++// SO_SNDTIMEO did not fire, every later client was reset). Sends go out in 32 KB non-blocking pieces, each after
++// poll(POLLOUT); 15 s without progress (client gone / stalled) -> 0.
++static int ax_send_all(int fd, const u8* src, u64 n) {
++    u64 sent = 0;
++    while (sent < n) {
++        struct pollfd pf = { .fd = fd, .events = POLLOUT, .revents = 0 };
++        int pr = poll(&pf, 1, 15000);
++        if (pr <= 0 || (pf.revents & (POLLERR | POLLHUP | POLLNVAL))) return 0;
++        size_t want = (size_t)(n - sent) > 0x8000 ? 0x8000 : (size_t)(n - sent);
++        ssize_t r = send(fd, src + sent, want, MSG_DONTWAIT);
++        if (r > 0) sent += (u64)r;
++        else if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
++        else return 0;
++    }
 +    return 1;
 +}
 +
@@ -167,7 +210,7 @@ index 0000000..e781d22
 +static int ax_replace(FsFileSystem* fs, const char* fsp_tmp, const char* fsp) {
 +    char bak[FS_MAX_PATH]; memset(bak, 0, sizeof bak); snprintf(bak, sizeof bak, "%s.bak", fsp);
 +    FsDirEntryType t; int had = R_SUCCEEDED(fsFsGetEntryType(fs, fsp, &t)) && t == FsDirEntryType_File;
-+    fsFsDeleteFile(fs, bak);
++    if (had) fsFsDeleteFile(fs, bak);   // a stale .bak from an interrupted replace
 +    if (had && R_FAILED(fsFsRenameFile(fs, fsp, bak))) { fsFsDeleteFile(fs, fsp_tmp); return -1; }
 +    if (R_FAILED(fsFsRenameFile(fs, fsp_tmp, fsp))) { if (had) fsFsRenameFile(fs, bak, fsp); fsFsDeleteFile(fs, fsp_tmp); return -1; }
 +    if (had) fsFsDeleteFile(fs, bak);
@@ -328,7 +371,6 @@ index 0000000..e781d22
 +// 8 s), ZR (0.4.0; A before) ONLY on a positively classified Start frame. Stops on HOME, an application, 3 non-Start frames after a press,
 +// the press cap or 200 s after qlaunch. 0.3.2 classified by JPEG size, which matched dialogs too (the Sleep dialog is 81 KB).
 +#define AX_DIR     "/config/nx-autodev"
-+#define AX_OLD_DIR "/config/switch-autodev-kit"   // before 0.4.0
 +#define UNLOCK_FLAG "/config/nx-autodev/unlock_once"
 +#define UNLOCK_LOG  "/config/nx-autodev/unlock_once.log"
 +static struct { int active, stage, pressed, maxp, other, last; u64 t0, tq, step, wake; } ax_un;
@@ -345,11 +387,8 @@ index 0000000..e781d22
 +static void ax_unlock_begin(void) {
 +    FsFileSystem* fs = ax_fs(); FsDirEntryType type;
 +    if (!fs) return;
-+    const char* flag = UNLOCK_FLAG;   // 0.4.0: a pre-rename build (the one that rebooted into this one) writes the old path
-+    if (R_FAILED(fsFsGetEntryType(fs, flag, &type)) || type != FsDirEntryType_File) {
-+        flag = AX_OLD_DIR "/unlock_once";
-+        if (R_FAILED(fsFsGetEntryType(fs, flag, &type)) || type != FsDirEntryType_File) return;
-+    }
++    const char* flag = UNLOCK_FLAG;
++    if (R_FAILED(fsFsGetEntryType(fs, flag, &type)) || type != FsDirEntryType_File) return;
 +    int maxp = 6; char txt[48]; memset(txt, 0, sizeof txt); FsFile f; u64 got = 0;
 +    if (R_SUCCEEDED(fsFsOpenFile(fs, flag, FsOpenMode_Read, &f))) { fsFileRead(&f, 0, txt, sizeof txt - 1, FsReadOption_None, &got); fsFileClose(&f); }
 +    const char* m = strstr(txt, "max="); if (m) { int v = atoi(m + 4); if (v >= 1 && v <= 20) maxp = v; }
@@ -428,34 +467,16 @@ index 0000000..e781d22
 +// Optional shared secret: sdmc:/config/nx-autodev/token (first line, <= 64 chars). Present = every client must send
 +// "auth <token>" first. Memory peek/poke/pointer/freeze commands need sdmc:/config/nx-autodev/allow_memory
 +// (also creates the freeze thread; without it that 32 KB stack stays on the heap).
-+static Result ax_mig_rc[2];
-+static void ax_migrate_old_dir(FsFileSystem* fs) {   // 0.4.0 rename: move token / allow_memory from the old folder once
-+    static const char* const n[] = { "token", "allow_memory" };
-+    fsFsCreateDirectory(fs, "/config"); fsFsCreateDirectory(fs, AX_DIR);
-+    for (int i = 0; i < 2; i++) {
-+        static char o[FS_MAX_PATH], d[FS_MAX_PATH]; FsDirEntryType t;   // fs IPC reads FS_MAX_PATH bytes per path
-+        memset(o, 0, sizeof o); memset(d, 0, sizeof d);
-+        snprintf(o, sizeof o, "%s/%s", AX_OLD_DIR, n[i]); snprintf(d, sizeof d, "%s/%s", AX_DIR, n[i]);
-+        if (R_SUCCEEDED(fsFsGetEntryType(fs, o, &t)) && t == FsDirEntryType_File && R_FAILED(fsFsGetEntryType(fs, d, &t))) {
-+            Result rc = fsFsRenameFile(fs, o, d);
-+            ax_mig_rc[i] = rc;
-+            ax_unlock_log("migrate: %s -> %s rc=0x%x", o, d, (unsigned)rc);
-+        }
-+    }
-+}
 +static void ax_security_init(void) {
 +    FsFileSystem* fs = ax_fs(); if (!fs) return;
-+    ax_migrate_old_dir(fs);
 +    FsFile f; u64 got = 0; char buf[80]; memset(buf, 0, sizeof buf);
-+    if (R_SUCCEEDED(fsFsOpenFile(fs, "/config/nx-autodev/token", FsOpenMode_Read, &f)) ||
-+        R_SUCCEEDED(fsFsOpenFile(fs, AX_OLD_DIR "/token", FsOpenMode_Read, &f))) {   // old folder: migration failed
++    if (R_SUCCEEDED(fsFsOpenFile(fs, AX_DIR "/token", FsOpenMode_Read, &f))) {
 +        fsFileRead(&f, 0, buf, sizeof buf - 1, FsReadOption_None, &got); fsFileClose(&f);
 +        int n = 0; while (n < 64 && buf[n] > ' ' && buf[n] < 127) n++;
 +        if (n >= 8) { memcpy(ax_token, buf, n); ax_token[n] = 0; ax_token_len = n; }   // shorter tokens are ignored
 +    }
 +    FsDirEntryType t;
-+    ax_mem_allowed = (R_SUCCEEDED(fsFsGetEntryType(fs, "/config/nx-autodev/allow_memory", &t)) && t == FsDirEntryType_File) ||
-+                     (R_SUCCEEDED(fsFsGetEntryType(fs, AX_OLD_DIR "/allow_memory", &t)) && t == FsDirEntryType_File);
++    ax_mem_allowed = R_SUCCEEDED(fsFsGetEntryType(fs, AX_DIR "/allow_memory", &t)) && t == FsDirEntryType_File;
 +}
 +static int ax_is_mem_cmd(const char* c) {
 +    return !strncmp(c, "peek", 4) || !strncmp(c, "poke", 4) || !strncmp(c, "pointer", 7) || !strncmp(c, "freeze", 6) || !strcmp(c, "unFreeze");
@@ -644,7 +665,8 @@ index 0000000..e781d22
 +        Result rc = 0; u64 n = ax_capture(&rc);
 +        if (!n) { printf("ERR pixelPeekBin rc=0x%x\n", (unsigned)rc); return 1; }
 +        printf("JPG %llu\n", (unsigned long long)n);
-+        fwrite(g_cap_buf, 1, (size_t)n, stdout);
++        fflush(stdout);
++        if (!ax_send_all(g_client_fd, (const u8*)g_cap_buf, n)) g_drop_client = 1;   // up to 500 KB: never one big send()
 +        return 1;
 +    }
 +    if (!strcmp(c, "screenGrid")) {
@@ -652,6 +674,7 @@ index 0000000..e781d22
 +        if (ax_grab()) { printf("ERR screenGrid rc=%d\n", ax_rc); return 1; }
 +        if (w < 1 || w > ax_gw || h < 1 || h > ax_gh) { printf("ERR screenGrid W 1..%d H 1..%d\n", ax_gw, ax_gh); return 1; }
 +        printf("GRID %d %d\n", w, h);
++        if (w == ax_gw && h == ax_gh) { fwrite(ax_grid, 1, (size_t)w * h * 3, stdout); return 1; }   // 0.5.1: native size in one write
 +        for (int y = 0; y < h; y++) {
 +            int y0 = y * ax_gh / h, y1 = (y + 1) * ax_gh / h; if (y1 <= y0) y1 = y0 + 1;
 +            for (int x = 0; x < w; x++) {
@@ -723,23 +746,25 @@ index 0000000..e781d22
 +               have_psm ? batt : 0, have_psm ? (int)ct : -1, perf, (int)temp_mc, (unsigned)mi.fordblks, (unsigned)mi.uordblks, (unsigned long long)tid, ax_launches);
 +        return 1;
 +    }
-+    if (!strcmp(c, "fileList")) {
-+        char p[FS_MAX_PATH]; const char* rel = argc > 1 ? argv[1] : "";
-+        if (!ax_sd()) { printf("ERR sd mount\n"); return 1; }
++    if (!strcmp(c, "fileList")) {   // 0.5.1: fs directory reads return the sizes in bulk (no stat per file)
++        char p[FS_MAX_PATH], fsp[FS_MAX_PATH]; char* rel = argc > 1 ? argv[1] : (char*)"";
++        FsFileSystem* fs = ax_fs();
++        if (!fs || !g_cap_buf) { printf("ERR sd mount\n"); return 1; }
 +        if (rel[0]) { if (!ax_path(rel, p, sizeof p)) { printf("ERR bad path\n"); return 1; } } else snprintf(p, sizeof p, "sdmc:/");
 +        if (rel[0] && ax_read_protected(rel) && !ax_has_force(argc, argv, 2)) { printf("ERR protected path (add force)\n"); return 1; }
-+        DIR* d = opendir(p);
-+        if (!d) { printf("ERR cannot open %s\n", rel); return 1; }
-+        struct dirent* e; int n = 0;
-+        while ((e = readdir(d))) {
-+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-+            char fp[FS_MAX_PATH]; struct stat st;
-+            snprintf(fp, sizeof fp, "%s%s%s", p, p[strlen(p) - 1] == '/' ? "" : "/", e->d_name);
-+            if (e->d_type == DT_DIR) printf("D - %s\n", e->d_name);
-+            else printf("F %lld %s\n", stat(fp, &st) == 0 ? (long long)st.st_size : -1LL, e->d_name);
-+            n++;
++        ax_fspath(p, fsp);
++        FsDir d;
++        if (R_FAILED(fsFsOpenDirectory(fs, fsp, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &d))) { printf("ERR cannot open %s\n", rel); return 1; }
++        FsDirectoryEntry* ent = (FsDirectoryEntry*)g_cap_buf;
++        const s64 cap = (s64)(CAP_SIZE / sizeof(FsDirectoryEntry));
++        int n = 0; s64 got = 0;
++        while (R_SUCCEEDED(fsDirRead(&d, &got, cap, ent)) && got > 0) {
++            for (s64 k = 0; k < got; k++, n++) {
++                if (ent[k].type == FsDirEntryType_Dir) printf("D - %s\n", ent[k].name);
++                else printf("F %lld %s\n", (long long)ent[k].file_size, ent[k].name);
++            }
 +        }
-+        closedir(d);
++        fsDirClose(&d);
 +        printf("END %d\n", n);
 +        return 1;
 +    }
@@ -761,39 +786,43 @@ index 0000000..e781d22
 +        while (off < n) {
 +            u64 got = 0, want = (u64)(n - off) > CAP_SIZE ? CAP_SIZE : (u64)(n - off);
 +            if (R_FAILED(fsFileRead(&f, off, g_cap_buf, want, FsReadOption_None, &got)) || !got) { g_drop_client = 1; break; }
-+            u64 sent = 0;
-+            while (sent < got) { ssize_t r = send(g_client_fd, g_cap_buf + sent, (size_t)(got - sent), 0); if (r <= 0) break; sent += (u64)r; }
-+            if (sent < got) { g_drop_client = 1; break; }
++            if (!ax_send_all(g_client_fd, (const u8*)g_cap_buf, got)) { g_drop_client = 1; break; }
 +            off += (s64)got;
 +        }
 +        fsFileClose(&f);
 +        return 1;
 +    }
 +    if (!strcmp(c, "filePut")) {
++        static char ax_last_dir[FS_MAX_PATH];   // parent folder created by the previous filePut (cleared after a failed write)
 +        // 0.3.2: framing first. If the size does not parse, the payload length is unknown: reply and drop the client so
 +        // payload bytes are never parsed as commands (paths with spaces used to end up here).
 +        char* end = NULL; unsigned long long n = 0; int bad = argc < 3 || argc > 4;
-+        if (!bad) { n = strtoull(argv[2], &end, 10); bad = end == argv[2] || *end || argv[2][0] == '-' || n > 0xFFFFFFFFull; }
++        if (!bad) { n = strtoull(argv[2], &end, 10); bad = end == argv[2] || *end || argv[2][0] == '-' || n > (1ull << 40); }   // 0.5.1: was 4 GiB - 1 (exFAT cards hold larger files)
 +        if (!bad && argc == 4 && strcmp(argv[3], "force")) bad = 1;
 +        if (bad || !g_cap_buf || g_client_fd < 0) { printf("ERR filePut <path> <size> [force] (connection closed)\n"); g_drop_client = 1; return 1; }
 +        char p[FS_MAX_PATH], tmp[FS_MAX_PATH + 8];
-+        int ok_path = ax_path(argv[1], p, sizeof p);
-+        int allowed = ok_path && (!ax_protected(argv[1]) || argc == 4);
++        // 0.5.1: a bad / protected path is answered before the payload and the connection is closed (the client stops
++        // sending), instead of receiving and discarding the whole file first.
++        if (!ax_path(argv[1], p, sizeof p)) { printf("ERR bad path (connection closed)\n"); g_drop_client = 1; return 1; }
++        if (ax_protected(argv[1]) && argc != 4) { printf("ERR protected path (add force) (connection closed)\n"); g_drop_client = 1; return 1; }
 +        u64 t0 = armGetSystemTick();
-+        FsFileSystem* fs = allowed ? ax_fs() : NULL;
++        FsFileSystem* fs = ax_fs();
 +        char fsp_tmp[FS_MAX_PATH], fsp[FS_MAX_PATH];
-+        if (fs) {   // create parent directories
++        if (fs) {   // create parent directories (skipped when the parent is the one created last time)
 +            char dir[FS_MAX_PATH]; snprintf(dir, sizeof dir, "%s", p);
-+            for (char* s = dir + 6; *s; s++) if (*s == '/') { *s = 0; mkdir(dir, 0777); *s = '/'; }
++            char* slash = strrchr(dir, '/'); if (slash) *slash = 0;
++            if (strcmp(dir, ax_last_dir)) {
++                for (char* s = dir + 6; *s; s++) if (*s == '/') { *s = 0; mkdir(dir, 0777); *s = '/'; }
++                mkdir(dir, 0777);
++                snprintf(ax_last_dir, sizeof ax_last_dir, "%s", dir);
++            }
 +            snprintf(tmp, sizeof tmp, "%s.tmp", p);
 +            ax_fspath(tmp, fsp_tmp); ax_fspath(p, fsp);
 +        }
 +        u64 t_rx, t_wait, t_alloc; int thr;
-+        int r = ax_put_direct(fs, fsp_tmp, (u64)n, fs != NULL, &t_rx, &t_wait, &t_alloc, &thr);   // drains the payload even when refused
++        int r = ax_put_direct(fs, fsp_tmp, (u64)n, fs != NULL, &t_rx, &t_wait, &t_alloc, &thr);   // drains the payload even when the write fails
 +        if (r == 2) { printf("ERR payload incomplete (connection closed)\n"); g_drop_client = 1; return 1; }
-+        if (!ok_path) { printf("ERR bad path\n"); return 1; }
-+        if (!allowed) { printf("ERR protected path (add force)\n"); return 1; }
-+        if (r == 1 || !fs) { printf("ERR write failed\n"); return 1; }
++        if (r == 1 || !fs) { ax_last_dir[0] = 0; printf("ERR write failed\n"); return 1; }
 +        if (ax_replace(fs, fsp_tmp, fsp)) { printf("ERR rename\n"); return 1; }
 +        printf("OK %llu total_us=%llu rx_us=%llu wait_us=%llu wr_us=%llu alloc_us=%llu thread=%d\n", n, (unsigned long long)ax_us(t0),
 +               (unsigned long long)(armTicksToNs(t_rx) / 1000), (unsigned long long)(armTicksToNs(t_wait) / 1000),
@@ -807,7 +836,7 @@ index 0000000..e781d22
 +        u64 t0 = armGetSystemTick();
 +        for (int a = 1; a < argc; a++) {
 +            char p[FS_MAX_PATH], fsp[FS_MAX_PATH]; FsFile f; s64 sz = -1; int ok = 0; u8 h[32];
-+            if (!ax_read_protected(argv[a]) && ax_path(argv[a], p, sizeof p)) {
++            if (ax_path(argv[a], p, sizeof p) && !ax_read_protected(argv[a])) {   // decode first, then check
 +                ax_fspath(p, fsp);
 +                if (R_SUCCEEDED(fsFsOpenFile(fs, fsp, FsOpenMode_Read, &f))) {
 +                    if (R_SUCCEEDED(fsFileGetSize(&f, &sz))) {
@@ -1036,7 +1065,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..70df42c 100644
+index 92e6283..e428b9d 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -1047,7 +1076,7 @@ index 92e6283..70df42c 100644
  #include <sys/errno.h>
  #include <arpa/inet.h>
  #include <unistd.h>
-@@ -12,12 +13,17 @@
+@@ -12,12 +13,18 @@
  #include "args.h"
  #include "util.h"
  #include "freeze.h"
@@ -1061,13 +1090,14 @@ index 92e6283..70df42c 100644
 -#define HEAP_SIZE 0x00480000
 -#define THREAD_SIZE 0x1A000
 +#define HEAP_SIZE 0x00200000
-+#define THREAD_SIZE 0x8000   /* reboot14: was 0x1A000 x4 (425 KB of the 2 MiB heap) for the freeze / touch / key / click threads, which the PC tools in this kit never use; saves 288 KB so the reserved 0x7D000 capture buffer fits with margin */
++#define THREAD_SIZE 0x8000   /* nx-autodev: was 0x1A000 x4 (425 KB of the 2 MiB heap) for the freeze / touch / key / click threads; the key / click threads are now created on first use, the freeze thread only with allow_memory */
  #define VERSION_S "2.5"
-+static char* g_cap_buf; static const u64 CAP_SIZE = 0x7D000;   // reboot14: the debug capture needs the stock 0x7D000 buffer (smaller sizes are refused with rc 0x668ce); reserved ONCE at start, before the heap fragments, never freed
++#define AX_KIT_VERSION "0.5.1"   // reported by rebootCaps (kit=)
++static char* g_cap_buf; static const u64 CAP_SIZE = 0x7D000;   // nx-autodev: the debug capture needs the stock 0x7D000 buffer (smaller sizes are refused with rc 0x668ce); reserved ONCE at start, before the heap fragments, never freed
  
  typedef enum {
      Active = 0,
-@@ -94,7 +100,9 @@ void __appInit(void)
+@@ -94,7 +101,9 @@ void __appInit(void)
      rc = pminfoInitialize();
      if (R_FAILED(rc))
          fatalThrow(rc);
@@ -1078,24 +1108,33 @@ index 92e6283..70df42c 100644
      if (R_FAILED(rc))
          fatalThrow(rc);
      rc = capsscInitialize();
-@@ -114,7 +122,7 @@ void __appExit(void)
+@@ -114,7 +123,7 @@ void __appExit(void)
      viExit();
  }
  
 -u64 mainLoopSleepTime = 50;
-+u64 mainLoopSleepTime = 5;   // autodev: was 50 ms; poll() blocks while idle, the sleep only adds latency after each command
++u64 mainLoopSleepTime = 0;   // nx-autodev: was 50 ms; poll() blocks while idle, a sleep only adds latency after each command
  u64 freezeRate = 3;
  bool debugResultCodes = false;
  
-@@ -149,11 +157,57 @@ void makeClickSeq(char* seq)
+@@ -149,11 +158,69 @@ void makeClickSeq(char* seq)
      mutexUnlock(&clickMutex);
  }
  
 +// unlock_once moved to autodev_ext.h (0.3.3: non-blocking state machine with a theme-independent screen classifier)
 +
-+static unsigned px_calls, px_fail_malloc, px_fail_rc, px_fallback_ok, px_fallback_fail; static u32 px_last_rc, px_last_rc2; static u64 px_last_size, px_last_out;   // pixelPeek diagnostics (pixelDiag)
 +#include <malloc.h>
 +#include "autodev_ext.h"
++// key / clickSeq threads: created on the first command that needs them (saves 2 x 32 KB of heap otherwise)
++static int ax_key_thr, ax_click_thr;
++static void ax_need_thread(int click) {
++    int* f = click ? &ax_click_thr : &ax_key_thr;
++    if (*f) return;
++    Thread* t = click ? &clickThread : &keyboardThread;
++    Result r = click ? threadCreate(t, sub_click, (void*)currentClick, NULL, THREAD_SIZE, 0x2C, -2)
++                     : threadCreate(t, sub_key, (void*)&currentKeyEvent, NULL, THREAD_SIZE, 0x2C, -2);
++    if (R_SUCCEEDED(r) && R_SUCCEEDED(threadStart(t))) *f = 1;
++}
  int argmain(int argc, char** argv)
  {
      if (argc == 0)
@@ -1105,12 +1144,15 @@ index 92e6283..70df42c 100644
 +    if (ax_cmd(argc, argv))   // nx-autodev commands (screen grid, binary capture, sysinfo, SD files)
 +        return 0;
  
-+    // lowmem addition: reboot from the sysmodule (no applet launch, so it works at any R+A launch count). Logic = reboot_core.h.
-+    //   rebootCaps                                    -> "rebootTo 1 ..." (capability marker for tools/sbreboot.py in this kit)
++    if (!strcmp(argv[0], "key") || !strcmp(argv[0], "keyMod") || !strcmp(argv[0], "keyMulti")) ax_need_thread(0);
++    if (!strcmp(argv[0], "clickSeq")) ax_need_thread(1);
++
++    // nx-autodev: reboot from the sysmodule (no applet launch, so it works at any R+A launch count). Logic = reboot_core.h.
++    //   rebootCaps                                    -> "rebootTo 1 ... kit=<version>" (identifies this build to swkit)
 +    //   rebootTo <entry> <list> [dry] [nounlock] [payload] [kipmatch=<s>] [hw=erista|mariko]   (Erista: plain spsmShutdown reboot when hekate autoboots that entry; payload = old bpc:ams route)
 +    if (!strcmp(argv[0], "rebootCaps"))
 +    {
-+        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%llu kit=0.5.0 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
++        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%llu kit=" AX_KIT_VERSION " auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
 +        return 0;
 +    }
 +    if (!strcmp(argv[0], "bootInfo"))   // 0.4.2: hekate entries, NAND mode, reboot chain (for swkit setup)
@@ -1145,15 +1187,15 @@ index 92e6283..70df42c 100644
  
      //peek <address in hex or dec> <amount of bytes in hex or dec>
      if (!strcmp(argv[0], "peek"))
-@@ -562,27 +616,60 @@ int argmain(int argc, char** argv)
+@@ -562,25 +629,13 @@ int argmain(int argc, char** argv)
          printf("%d\n", isRunning);
      }
  
-+    // lowmem: pixelPeek hardening. The stock code malloc()s the 0x7D000-byte capture buffer on every call and does NOT check the result: with the 2 MiB heap fragmented by sockets /
-+    // threads / sessions the malloc returns NULL, capsscCaptureForDebug fails and the reply is an EMPTY line ("pixelPeek requires nonempty even-length hexadecimal bytes").
-+    // Now: try 0x7D000, then 0x50000, then 0x30000; remember what happened (pixelDiag) and answer "ERR ..." instead of an empty line.
++    // nx-autodev: pixelPeek (upstream hex format) captures into the buffer reserved at start (upstream malloc()ed 0x7D000
++    // per call without checking, and answered an empty line once the heap fragmented). Same capture + regular-screenshot
++    // fallback as pixelPeekBin; "ERR ..." instead of an empty line on failure.
      if (!strcmp(argv[0], "pixelPeek")) {
-         //errors with 0x668CE, unless debugunit flag is patched
+-        //errors with 0x668CE, unless debugunit flag is patched
 -        u64 bSize = 0x7D000;
 -        char* buf = malloc(bSize);
 -        u64 outSize = 0;
@@ -1167,62 +1209,17 @@ index 92e6283..70df42c 100644
 -        for (i = 0; i < outSize; i++)
 -        {
 -            printf("%02X", buf[i]);
-+        static const u64 sizes[3] = { 0x7D000, 0x50000, 0x30000 };   /* 320 KB first (every JPEG seen: HOME 164 KB, in-game max 263 KB), 500 KB only when 320 KB was too small, then 192 KB */
-+        char* buf = NULL; u64 bSize = 0; u64 outSize = 0; Result rc = 0; int tried = 0; int reserved_used = 0;
-+        px_calls++;
-+        if (g_cap_buf) {   // reserved buffer: no malloc, cannot fail from fragmentation
-+            outSize = 0; rc = capsscCaptureForDebug(g_cap_buf, CAP_SIZE, &outSize);
-+            px_last_rc = (u32)rc; px_last_size = CAP_SIZE; px_last_out = outSize;
-+            if (R_SUCCEEDED(rc) && outSize) { ax_hex_out((const u8*)g_cap_buf, outSize); printf("\n"); reserved_used = 1; }
-+            else px_fail_rc++;
-         }
+-        }
 -        printf("\n");
 -
 -        free(buf);
-+        if (!reserved_used) {
-+        for (int k = 0; k < 3; k++) {
-+            tried = k;
-+            bSize = sizes[k];
-+            buf = (char*)malloc(bSize);
-+            if (!buf) { px_fail_malloc++; px_last_size = bSize; continue; }
-+            outSize = 0;
-+            rc = capsscCaptureForDebug(buf, bSize, &outSize);
-+            px_last_rc = (u32)rc; px_last_size = bSize; px_last_out = outSize;
-+            if (R_SUCCEEDED(rc) && outSize) break;
-+            free(buf); buf = NULL;
-+            if (R_SUCCEEDED(rc)) break;   // success with no data: do not retry with a smaller buffer
-+            px_fail_rc++;
-+        }
-+        if (!buf) {   // reboot13: the debug capture (cmd 1204) is refused (rc 0x668ce seen in the dead state): try the regular caps:sc JPEG screenshot (cmd 204, what the album uses)
-+            for (int k = 0; k < 2 && !buf; k++) {
-+                u64 fsz = k ? 0x30000 : 0x50000;
-+                char* fb = (char*)malloc(fsz);
-+                if (!fb) { px_fail_malloc++; continue; }
-+                u64 fo = 0;
-+                Result frc = capsscCaptureJpegScreenShot(&fo, fb, fsz, ViLayerStack_Screenshot, 2000000000ll);
-+                px_last_rc2 = (u32)frc;
-+                if (R_SUCCEEDED(frc) && fo) { buf = fb; outSize = fo; px_fallback_ok++; }
-+                else { free(fb); px_fallback_fail++; }
-+            }
-+        }        if (!buf) {
-+            printf("ERR pixelPeek malloc_fail=%u rc=0x%x size=0x%llx tried=%d\n", px_fail_malloc, (unsigned)px_last_rc, (unsigned long long)px_last_size, tried);
-+        } else {
-+            ax_hex_out((const u8*)buf, outSize);
-+            printf("\n");
-+            free(buf);
-+        }
-+        }   /* !reserved_used */
++        Result rc = 0; u64 n = g_cap_buf ? ax_capture(&rc) : 0;
++        if (!n) printf("ERR pixelPeek rc=0x%x\n", (unsigned)rc);
++        else { ax_hex_out((const u8*)g_cap_buf, n); printf("\n"); }
      }
  
-+    if (!strcmp(argv[0], "pixelDiag")) {
-+        struct mallinfo mi = mallinfo();
-+        printf("pixelDiag reserved=%d fb_ok=%u fb_fail=%u last_rc2=0x%x calls=%u malloc_fail=%u rc_fail=%u last_rc=0x%x last_size=0x%llx last_out=%llu heap arena=%u free=%u keepcost=%u ordblks=%u used=%u\n", g_cap_buf ? 1 : 0, px_fallback_ok, px_fallback_fail, px_last_rc2, px_calls, px_fail_malloc, px_fail_rc, px_last_rc,
-+               (unsigned long long)px_last_size, (unsigned long long)px_last_out, (unsigned)mi.arena, (unsigned)mi.fordblks, (unsigned)mi.keepcost, (unsigned)mi.ordblks, (unsigned)mi.uordblks);
-+    }
      if (!strcmp(argv[0], "getVersion")) {
-         printf("%s\n", VERSION_S);
-     }
-@@ -978,6 +1065,24 @@ void del_from_pfds(struct pollfd pfds[], int i, int* fd_count)
+@@ -978,6 +1033,24 @@ void del_from_pfds(struct pollfd pfds[], int i, int* fd_count)
      (*fd_count)--;
  }
  
@@ -1247,7 +1244,7 @@ index 92e6283..70df42c 100644
  int main()
  {
      char* linebuf = malloc(sizeof(char) * MAX_LINE_LENGTH);
-@@ -999,9 +1104,11 @@ int main()
+@@ -999,9 +1072,11 @@ int main()
  
      initFreezes();
  
@@ -1261,7 +1258,22 @@ index 92e6283..70df42c 100644
      if (R_SUCCEEDED(rc))
          rc = threadStart(&freezeThread);
  
-@@ -1025,12 +1132,20 @@ int main()
+@@ -1011,26 +1086,26 @@ int main()
+     if (R_SUCCEEDED(rc))
+         rc = threadStart(&touchThread);
+ 
+-    // key thread
++    // key and click sequence threads: created on first use (ax_need_thread)
+     mutexInit(&keyMutex);
+-    rc = threadCreate(&keyboardThread, sub_key, (void*)&currentKeyEvent, NULL, THREAD_SIZE, 0x2C, -2);
+-    if (R_SUCCEEDED(rc))
+-        rc = threadStart(&keyboardThread);
+-
+-    // click sequence thread
+     mutexInit(&clickMutex);
+-    rc = threadCreate(&clickThread, sub_click, (void*)currentClick, NULL, THREAD_SIZE, 0x2C, -2);
+-    if (R_SUCCEEDED(rc))
+-        rc = threadStart(&clickThread);
  
      flashLed();
  
@@ -1271,7 +1283,7 @@ index 92e6283..70df42c 100644
      while (true)
      {
 -        poll(pfds, fd_count, -1);
-+        poll(pfds, fd_count, ax_un.active ? 250 : 30000);   // 0.3.3: timeout drives the unlock steps and idle reaping
++        poll(pfds, fd_count, ax_un.active ? 250 : 1000);   // timeout drives the unlock steps, the 1 s launch poll and idle reaping
          mutexLock(&freezeMutex);
          for (int i = 0; i < fd_count; i++)
          {
@@ -1283,11 +1295,11 @@ index 92e6283..70df42c 100644
              if (pfds[i].revents & POLLIN)
              {
                  if (pfds[i].fd == listenfd)
-@@ -1038,7 +1153,20 @@ int main()
+@@ -1038,7 +1113,20 @@ int main()
                      newfd = accept(listenfd, (struct sockaddr*)&client, (socklen_t*)&c);
                      if (newfd != -1)
                      {
-+                        // lowmem: one stalled / half-open client must not block every other client (the loop reads command bytes with recv and used to wait forever)
++                        // nx-autodev: one stalled / half-open client must not block every other client (a partial command line is read with a timeout)
 +                        { struct timeval rv, sv; rv.tv_sec = 5; rv.tv_usec = 0; sv.tv_sec = 20; sv.tv_usec = 0;   /* recv 5 s; send 20 s (a 500 KB hex screenshot reply over Wi-Fi takes seconds) */
 +                          setsockopt(newfd, SOL_SOCKET, SO_RCVTIMEO, &rv, sizeof rv); setsockopt(newfd, SOL_SOCKET, SO_SNDTIMEO, &sv, sizeof sv); }
 +                        { int one = 1; setsockopt(newfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one); }   // 0.3.3: small replies leave at once
@@ -1304,54 +1316,108 @@ index 92e6283..70df42c 100644
                      }
                      else {
                          svcSleepThread(1e+9L);
-@@ -1054,11 +1182,10 @@ int main()
-                     bool readEnd = false;
-                     int readBytesSoFar = 0;
-                     while (!readEnd) {
+@@ -1051,33 +1139,49 @@ int main()
+                 }
+                 else
+                 {
+-                    bool readEnd = false;
+-                    int readBytesSoFar = 0;
+-                    while (!readEnd) {
 -                        int len = recv(pfds[i].fd, &linebuf[readBytesSoFar], 1, 0);
-+                        int len = readBytesSoFar < MAX_LINE_LENGTH - 1 ? recv(pfds[i].fd, &linebuf[readBytesSoFar], 1, 0) : -1;   // 0.3.2: overlong line -> drop client (was a heap overflow)
-                         if (len <= 0)
-                         {
+-                        if (len <= 0)
+-                        {
 -                            close(pfds[i].fd);
 -                            del_from_pfds(pfds, i, &fd_count);
+-                            readEnd = true;
++                    // nx-autodev 0.5.1: command lines are read with MSG_PEEK + one exact recv (upstream: one recv per byte),
++                    // and every complete line already in the socket buffer is handled in this wake (up to 32). Only the line
++                    // itself is consumed, so a filePut payload stays in the socket for the command. A line split across TCP
++                    // segments falls back to byte reads with the 5 s receive timeout.
++                    int fd = pfds[i].fd;
++                    for (int nl_count = 0; nl_count < 32; nl_count++) {
++                        ssize_t pk = recv(fd, linebuf, MAX_LINE_LENGTH - 1, MSG_PEEK | (nl_count ? MSG_DONTWAIT : 0));
++                        if (pk <= 0) { if (!nl_count) drop_client(pfds, i, &fd_count); break; }
++                        char* nl = memchr(linebuf, '\n', (size_t)pk);
++                        int len = 0;
++                        if (nl) {
++                            len = (int)(nl - linebuf) + 1;
++                            if (!ax_recv_exact(fd, (u8*)linebuf, (u64)len)) { drop_client(pfds, i, &fd_count); break; }
++                        } else {
++                            if (nl_count) break;   // partial next line: the next poll wake reads it
++                            if (!ax_recv_exact(fd, (u8*)linebuf, (u64)pk)) { drop_client(pfds, i, &fd_count); break; }
++                            len = (int)pk;
++                            while (linebuf[len - 1] != '\n') {
++                                if (len >= MAX_LINE_LENGTH - 1 || recv(fd, &linebuf[len], 1, 0) <= 0) { len = -1; break; }   // overlong line / timeout -> drop
++                                len++;
++                            }
++                            if (len < 0) { drop_client(pfds, i, &fd_count); break; }
+                         }
+-                        else
+-                        {
+-                            readBytesSoFar += len;
+-                            if (linebuf[readBytesSoFar - 1] == '\n') {
+-                                readEnd = true;
+-                                linebuf[readBytesSoFar - 1] = 0;
++                        linebuf[len - 1] = 0;
+ 
+-                                fflush(stdout);
+-                                dup2(pfds[i].fd, STDOUT_FILENO);
++                        fflush(stdout);
++                        dup2(fd, STDOUT_FILENO);
+ 
+-                                parseArgs(linebuf, &argmain);
++                        g_client_fd = fd;   // filePut reads its payload from the client socket
++                        ax_cli_touch(g_client_fd);
++                        parseArgs(linebuf, &argmain);
++                        fflush(stdout);   // reply now, not when the next line arrives
+ 
+-                                if (echoCommands) {
+-                                    printf("%s\n", linebuf);
+-                                }
+-                            }
++                        if (echoCommands) {
++                            printf("%s\n", linebuf);
+                         }
++                        if (g_drop_client) {   // framing error (e.g. filePut payload not consumed): never parse payload bytes as commands
++                            g_drop_client = 0;
++                            fflush(stdout);
 +                            drop_client(pfds, i, &fd_count);
-                             readEnd = true;
-                         }
-                         else
-@@ -1071,11 +1198,19 @@ int main()
-                                 fflush(stdout);
-                                 dup2(pfds[i].fd, STDOUT_FILENO);
- 
-+                                g_client_fd = pfds[i].fd;   // autodev: filePut reads its payload from the client socket
-+                                ax_cli_touch(g_client_fd);
-                                 parseArgs(linebuf, &argmain);
-+                                fflush(stdout);   // autodev: reply now, not when the next line arrives
- 
-                                 if (echoCommands) {
-                                     printf("%s\n", linebuf);
-                                 }
-+                                if (g_drop_client) {   // 0.3.2: framing error (e.g. filePut payload not fully consumed): never parse payload bytes as commands
-+                                    g_drop_client = 0;
-+                                    fflush(stdout);
-+                                    drop_client(pfds, i, &fd_count);
-+                                }
-                             }
-                         }
++                            break;
++                        }
++                        if (i >= fd_count || pfds[i].fd != fd) break;   // the command dropped / replaced this client (client cap)
                      }
-@@ -1086,6 +1221,12 @@ int main()
+                 }
+             }
+@@ -1086,7 +1190,14 @@ int main()
          if (fr_count == 0)
              freeze_thr_state = Idle;
          mutexUnlock(&freezeMutex);
+-        svcSleepThread(mainLoopSleepTime * 1e+6L);
 +        ax_unlock_step();   // 0.3.3: at most one capture + press every 2 s while the boot unlock is active
 +        ax_launch_poll();   // 0.5.0: application launch counter (one pm:dmnt query per second)
 +        if (armTicksToNs(armGetSystemTick() - last_reap) > 30000000000ull) {   // 0.3.3: drop clients idle for 10 min
 +            last_reap = armGetSystemTick();
 +            for (int j = fd_count - 1; j >= 1; j--) { AxCli* cl = ax_cli_get(pfds[j].fd); if (cl && armTicksToNs(armGetSystemTick() - cl->last) / 1000000ull > AX_IDLE_MS) drop_client_abort(pfds, j, &fd_count); }
 +        }
-         svcSleepThread(mainLoopSleepTime * 1e+6L);
++        if (mainLoopSleepTime)
++            svcSleepThread(mainLoopSleepTime * 1e+6L);
      }
  
-@@ -1249,7 +1390,7 @@ void sub_click(void* arg)
+     if (R_SUCCEEDED(rc))
+@@ -1098,10 +1209,9 @@ int main()
+         threadWaitForExit(&touchThread);
+         threadClose(&touchThread);
+         currentKeyEvent.state = 3;
+-        threadWaitForExit(&keyboardThread);
+-        threadClose(&keyboardThread);
++        if (ax_key_thr) { threadWaitForExit(&keyboardThread); threadClose(&keyboardThread); }
+         clickThreadState = 1;
+-        threadWaitForExit(&clickThread);
++        if (ax_click_thr) threadWaitForExit(&clickThread);
+     }
+ 
+     clearFreezes();
+@@ -1249,7 +1359,7 @@ void sub_click(void* arg)
              clickSequence(currentClick, &clickToken);
              free(currentClick); currentClick = NULL;
              mutexUnlock(&clickMutex);

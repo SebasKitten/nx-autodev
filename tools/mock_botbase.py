@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Fake sys-botbase for offline tests of scripts and agents (no console needed).
+"""Fake nx-autodev sysmodule for offline tests of scripts and agents (no console needed).
 
-  python mock_botbase.py [--port 6000] [--title TID] [--jpeg frame.jpg] [--sd DIR] [--stock]
+  python mock_botbase.py [--port 6000] [--title TID] [--jpeg frame.jpg] [--sd DIR]
 
-Default: behaves like the nx-autodev build (replies immediately, screenGrid / pixelAt / screenHash /
-pixelPeekBin / sysinfo / fileList / fileGet / filePut / fileHash / fileDel / rebootCaps / `rebootTo ... dry`).
---stock: behaves like stock sys-botbase 2.5 (replies only after the next line, no extension commands).
---jpeg: frame served by pixelPeek / pixelPeekBin / screenGrid (default: a 1x1 white JPEG).
+Replies like the nx-autodev sysmodule (screenGrid / pixelAt / pixelPeekBin / sysinfo / fileList / fileGet /
+filePut / fileHash / fileDel / rebootCaps / `rebootTo ... dry`; paths use %XX escapes).
+--jpeg: frame served by pixelPeek / pixelPeekBin (default: a 1x1 white JPEG). screenGrid serves State.grid
+(default: a black 160x90 grid).
 --sd: folder that stands in for the SD card (default: a temp folder).
 Input commands are accepted silently. Every received line is echoed to stderr.
 """
@@ -21,7 +21,6 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import jpegdc  # noqa: E402
 
 JPEG_1PX = bytes.fromhex(
     "ffd8ffe000104a46494600010100000100010000ffdb004300080606070605080707070909080a0c140d0c0b0b0c1912130f141d1a1f1e1d1a1c1c"
@@ -31,18 +30,18 @@ JPEG_1PX = bytes.fromhex(
     "75767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1"
     "e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda0008010100003f00fbfcffd9")
 T0 = time.time()
-PROTECTED = ("atmosphere/", "bootloader/", "nintendo/", "emummc/", "config/nx-autodev/", "config/switch-autodev-kit/",
+PROTECTED = ("atmosphere/", "bootloader/", "nintendo/", "emummc/", "config/nx-autodev/",
              "payload.bin", "boot.dat", "boot.ini", "exosphere.ini", "hbmenu.nro")
-READ_PROTECTED = ("nintendo/", "emummc/", "backup/", "config/nx-autodev/", "config/switch-autodev-kit/")
+READ_PROTECTED = ("nintendo/", "emummc/", "backup/", "config/nx-autodev/")
 
 
 class State:
     title = ""
     jpeg = JPEG_1PX
-    stock = False
     sd = None
     token = None
-    grid = None   # (w, h, rgb) served instead of the decoded JPEG (tests)
+    kit = "0.5.1"   # version reported by rebootCaps
+    grid = None   # (w, h, rgb) served by screenGrid / pixelAt / screenClass (default: black 160x90)
     boot = ["BOOT hw=mariko mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
             "ENTRY list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW (sysMMC)"]   # bootInfo reply (tests)
     inputs = []
@@ -52,15 +51,32 @@ class State:
 
 
 def _grid():
-    if State.grid:
-        return State.grid
-    try:
-        return jpegdc.decode(State.jpeg)
-    except jpegdc.JpegError:
-        return 1, 1, b"\xff\xff\xff"
+    return State.grid or (160, 90, bytes(160 * 90 * 3))
+
+
+def _unesc(rel):
+    """%XX decode like the sysmodule's ax_unesc; None on a bad escape or a control character."""
+    out, i = bytearray(), 0
+    b = rel.encode("utf-8", "surrogateescape")
+    while i < len(b):
+        if b[i] == 0x25:
+            try:
+                out.append(int(b[i + 1:i + 3].decode("ascii"), 16))
+            except ValueError:
+                return None
+            if len(b[i + 1:i + 3]) != 2:
+                return None
+            i += 3
+        else:
+            out.append(b[i])
+            i += 1
+    if any(c < 0x20 for c in out):
+        return None
+    return out.decode("utf-8", "replace")
 
 
 def _safe(rel):
+    rel = _unesc(rel) if rel else None
     if not rel or rel.startswith("/") or ".." in rel or "\\" in rel or ":" in rel:
         return None
     return os.path.join(State.sd, *rel.split("/"))
@@ -72,21 +88,21 @@ def _match(rel, lst):
 
 
 def _prot(rel):
-    return _match(rel, PROTECTED)
+    return _match(_unesc(rel) or rel, PROTECTED)
+
+
+def _rprot(rel):
+    return _match(_unesc(rel) or rel, READ_PROTECTED)
 
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
-        pending = []
         authed = False
 
         def reply(x):
-            data = x if isinstance(x, bytes) else x.encode("ascii") + b"\n"
-            if State.stock:
-                pending.append(data)
-            else:
-                self.wfile.write(data)
-                self.wfile.flush()
+            data = x if isinstance(x, bytes) else x.encode("utf-8") + b"\n"
+            self.wfile.write(data)
+            self.wfile.flush()
 
         while True:
             raw = self.rfile.readline()
@@ -95,14 +111,10 @@ class Handler(socketserver.StreamRequestHandler):
             line = raw.decode("ascii", "replace").strip()
             print("mock <-", repr(line[:80]), file=sys.stderr)
             if line == "":
-                for p in pending:
-                    self.wfile.write(p)
-                self.wfile.flush()
-                pending.clear()
                 continue
             parts = line.split()
             cmd, a = parts[0], parts[1:]
-            if not State.stock and cmd == "auth":
+            if cmd == "auth":
                 if not State.token:
                     authed = True
                     reply("OK no token")
@@ -113,7 +125,7 @@ class Handler(socketserver.StreamRequestHandler):
                     reply("ERR auth (connection closed)")
                     return
                 continue
-            if not State.stock and State.token and not authed and cmd != "getVersion":
+            if State.token and not authed and cmd != "getVersion":
                 reply("ERR auth required")
                 continue
             if cmd == "getVersion":
@@ -124,8 +136,6 @@ class Handler(socketserver.StreamRequestHandler):
                 reply(State.jpeg.hex().upper())
             elif cmd in ("click", "press", "release", "setStick", "touch", "touchDraw", "detachController"):
                 State.inputs.append(line)
-            elif State.stock:
-                continue   # stock: unknown commands get no reply
             elif cmd == "pixelPeekBin":
                 reply(b"JPG %d\n" % len(State.jpeg) + State.jpeg)
             elif cmd == "screenGrid":
@@ -145,8 +155,8 @@ class Handler(socketserver.StreamRequestHandler):
                       "heap_free=70000 heap_used=1270000 title=%s launches=%d"
                       % (int(time.time() - T0 + 600), (State.title or "0" * 16).lower(), State.launches))
             elif cmd == "rebootCaps":
-                reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%d kit=0.5.0 auth=%d memory=0"
-                      % (int(time.time() - T0 + 600), 1 if State.token else 0))
+                reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%d kit=%s auth=%d memory=0"
+                      % (int(time.time() - T0 + 600), State.kit, 1 if State.token else 0))
             elif cmd == "screenClass":
                 import swkit
                 st = swkit.classify(*_grid())
@@ -170,8 +180,6 @@ class Handler(socketserver.StreamRequestHandler):
                 for ln in State.boot:
                     reply(ln)
                 reply("END %d" % sum(1 for x in State.boot if x.startswith("ENTRY")))
-            elif cmd == "pixelDiag":
-                reply("pixelDiag reserved=1 calls=0 (mock)")
             elif cmd == "perfStat":   # 0.5.0
                 reply("PERF cpu_hz=1020000000 gpu_hz=768000000 emc_hz=1600000000 soc_mc=41500 pcb_mc=38250 battery=100 charger=1 "
                       "batt_ma=-850 batt_avg_ma=-830 batt_mv=4100 fuel_gauge=1 perf=0 launches=%d title=%s uptime=%d us=5800"
@@ -196,7 +204,7 @@ class Handler(socketserver.StreamRequestHandler):
                 else:
                     reply("[reboot] no reboot (mock refuses real reboots)")
             elif cmd == "fileList":
-                if a and _match(a[0], READ_PROTECTED) and "force" not in a[1:]:
+                if a and _rprot(a[0]) and "force" not in a[1:]:
                     reply("ERR protected path (add force)")
                     continue
                 p = _safe(a[0]) if a else State.sd
@@ -209,7 +217,7 @@ class Handler(socketserver.StreamRequestHandler):
                     reply(("D - %s" % n) if os.path.isdir(fp) else ("F %d %s" % (os.path.getsize(fp), n)))
                 reply("END %d" % len(names))
             elif cmd == "fileGet":
-                if a and _match(a[0], READ_PROTECTED) and "force" not in a[1:]:
+                if a and _rprot(a[0]) and "force" not in a[1:]:
                     reply("ERR protected path (add force)")
                     continue
                 p = _safe(a[0]) if a else None
@@ -223,17 +231,20 @@ class Handler(socketserver.StreamRequestHandler):
                     reply("ERR filePut <path> <size> [force] (connection closed)")   # 0.3.2: framing error closes the client
                     return
                 n = int(a[1])
+                p = _safe(a[0])
+                if n > 1 << 40:
+                    reply("ERR size too large (connection closed)")
+                    return
+                if not p:   # 0.5.1: refused before the payload, the client is dropped
+                    reply("ERR bad path (connection closed)")
+                    return
+                if _prot(a[0]) and "force" not in a[2:]:
+                    reply("ERR protected path (add force) (connection closed)")
+                    return
                 data = self.rfile.read(n)
                 if len(data) != n:
                     reply("ERR payload incomplete (connection closed)")
                     return
-                p = _safe(a[0]) if a else None
-                if not p:
-                    reply("ERR bad path")
-                elif _prot(a[0]) and "force" not in a[2:]:
-                    reply("ERR protected path (add force)")
-                elif len(data) != n:
-                    reply("ERR payload incomplete")
                 else:
                     os.makedirs(os.path.dirname(p), exist_ok=True)
                     open(p, "wb").write(data)
@@ -246,9 +257,9 @@ class Handler(socketserver.StreamRequestHandler):
                     p = _safe(rel)
                     if p and os.path.isfile(p):
                         data = open(p, "rb").read()
-                        reply("%s %d %s" % (hashlib.sha256(data).hexdigest(), len(data), rel))
+                        reply("%s %d %s" % (hashlib.sha256(data).hexdigest(), len(data), _unesc(rel)))
                     else:
-                        reply("- -1 %s" % rel)
+                        reply("- -1 %s" % (_unesc(rel) or rel))
                 reply("END %d us=1" % len(a))
             elif cmd == "fileDel":
                 p = _safe(a[0]) if a else None
@@ -261,8 +272,8 @@ class Handler(socketserver.StreamRequestHandler):
                     reply("OK")
 
 
-def configure(title="", jpeg=None, stock=False, sd=None, token=None):
-    State.title, State.stock, State.token = title, stock, token
+def configure(title="", jpeg=None, sd=None, token=None):
+    State.title, State.token = title, token
     State.jpeg = jpeg or JPEG_1PX
     State.sd = sd or tempfile.mkdtemp(prefix="mock-sd-")
     State.inputs = []
@@ -284,12 +295,11 @@ def main():
     ap.add_argument("--title", default="")
     ap.add_argument("--jpeg")
     ap.add_argument("--sd")
-    ap.add_argument("--stock", action="store_true")
     a = ap.parse_args()
-    configure(a.title, open(a.jpeg, "rb").read() if a.jpeg else None, a.stock, a.sd)
+    configure(a.title, open(a.jpeg, "rb").read() if a.jpeg else None, a.sd)
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     with socketserver.ThreadingTCPServer(("127.0.0.1", a.port), Handler) as srv:
-        print("mock sys-botbase on 127.0.0.1:%d (%s), SD = %s" % (a.port, "stock" if a.stock else "kit", State.sd), file=sys.stderr)
+        print("mock nx-autodev on 127.0.0.1:%d, SD = %s" % (a.port, State.sd), file=sys.stderr)
         srv.serve_forever()
 
 

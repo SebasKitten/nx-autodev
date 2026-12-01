@@ -48,13 +48,12 @@ Everything below is written for developers and AI agents that set up and drive c
 | `src/` | Patch against upstream sys-botbase + [build instructions](src/BUILD.md) |
 | `tools/swkit.py` | The CLI |
 | `tools/nxmux.py` | PC-wide nxlink stdio listener, routes app output per console (started by `swkit run`) |
-| `tools/jpegdc.py` | DC-only JPEG decoder (screen recognition on the PC with stock sys-botbase) |
-| `tools/mock_botbase.py` | Fake console for offline tests (`--stock` = stock sys-botbase behaviour) |
+| `tools/mock_botbase.py` | Fake console for offline tests |
 | `tools/nxbench/` | Small CPU / DRAM load NRO (cores 0-2, frame times) for overhead A/B tests; `crash` argument = deliberate crash for testing `run` |
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.5.0`: `exefs.nsp` SHA-256 `9136D79713D5BCA500AB72D220DEB8D3701723DC0CCB78538DBE052ACCDACAB0`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.5.1`: `exefs.nsp` SHA-256 `57368D3DFBD74DC551945DF065E88F960714F0EA6C520BFD66BFD078BAA106DA`. swkit requires the sysmodule at 0.5.1 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy the release zip's `atmosphere/` (or this repo's `sd/` contents) to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -78,7 +77,7 @@ Keys: `host`, `port` (6000), `reboot_entry` / `reboot_list` (0/0 = plain reboot)
 
 ### Several consoles at once
 - No limit on the number of consoles. Each one has its own address, sysmodule, lease and ALERT file; give each a name in `consoles.json` and pass `--console NAME`.
-- One command on several consoles: `--console a,b[,c]` runs it on each in parallel (one child process per console) and prints one JSON object: `{"ok", "codes": {name: exit}, "results": {name: result}}`; exit = the worst child code. `--out DIR` becomes `DIR/<name>`. Example: `swkit --console oled,erista run app.nro --perf-every 1`.
+- One command on several consoles: `--console a,b[,c]` runs it on each in parallel (one child process per console) and prints one JSON object: `{"ok", "codes": {name: exit}, "results": {name: result}}`; exit = the worst child code. Output paths are made per console: folders (`--out`, `--fetch`, `--frames`) get a `<name>` subfolder, files (`shot`, `grid`, `perf --out`, `get`, `macro record`) get `.<name>` before the extension. Example: `swkit --console oled,erista run app.nro --perf-every 1`.
 - Several agents on one PC: share one state folder (`SWITCH_KIT_STATE`) so they see each other's leases. `run` / `reboot` / `install-sysmodule` take the lease themselves; take one with `swkit lease take --tag RUN` for longer sessions. Exit 3 = another owner drives that console.
 - Per console: at most 3 open connections (a 4th drops the least recently active one); `swkit` uses one short connection per command.
 - App output (`printf` via `nxlinkStdio()`) always goes to TCP 28771 on the PC, so one listener per PC must own that port. `swkit run` starts a shared one, `tools/nxmux.py`, on first use. Each run registers its console's IP, and nxmux writes that console's output into the run's `stdio.log`, so runs on several consoles work in parallel. `swkit mux [status|stop]` (it also exits after 1 h idle). Windows: allow Python inbound on private networks, or no output arrives (`hint` in the run result). `--stdio direct` = nxlink's own server (one run per PC).
@@ -108,7 +107,10 @@ swkit macro play FILE [--speed X] [--dry] | macro record FILE [--duration S] [--
 swkit mux [status|start|stop]                the PC-wide stdio listener (no console needed)
 swkit close                                  close the running title (verifies the close dialog before A)
 swkit ls DIR | get REMOTE LOCAL | put LOCAL REMOTE | rm REMOTE  [--force for protected paths] | crashes [--fetch DIR]
-swkit sync LOCAL_DIR SD_DIR [--dry] [--size-only]   upload only changed files (SHA-256 compared on the console)
+swkit sync LOCAL_DIR SD_DIR [--dry] [--size-only] [--verify] [--delete]
+                                             upload only changed files: size, then SHA-256 on the console; a
+                                             per-console manifest skips hashing of files unchanged since the last
+                                             sync (--verify hashes all); --delete removes remote files not present locally
 swkit reboot [--entry N --list L] [--dry] [--kipmatch S] [--nand-any] [--chain-ok] [--no-script-presses]
 swkit recover | lease take|release|show | alert [--clear] | bench | install-sysmodule NSP [--reboot]
 global: --console NAME[,NAME...] | --host IP [--port P] | --token T
@@ -139,7 +141,7 @@ Environment: `SWITCH_HOST`, `SWITCH_PORT`, `SWITCH_CONSOLE`, `SWITCH_CONSOLES`, 
 
 Uploads to several consoles run in parallel (one TCP connection each, nothing shared on the PC); the Wi-Fi airtime is shared. Measured with a PC on 1 Gbit Ethernet, 64 MB random file: OLED alone 14.5 MB/s, Erista alone 9.4 MB/s, both at once 8.0 + 8.3 MB/s (16.3 MB/s combined).
 
-Measured on an Erista over Wi-Fi: command 10 ms, screenshot 64 ms, screen grid 50 ms, SD upload 6.7–9.5 MB/s, unchanged 22 MB `sync` 1.2 s, reboot to HOME ~35 s, `launch` to hbmenu ~3.2 s. Stock sys-botbase: ~100 ms per command, ~150 ms per screenshot.
+Measured over Wi-Fi (0.5.1, OLED / Erista): command 2.4–2.7 ms, 10 pipelined commands 3–5 ms, screenshot ~44 ms, screen grid ~45 ms, reboot to HOME 33–38 s, `launch` to hbmenu ~3.2 s. OLED, 1.3 GB file: upload 14.3 MB/s, download 23.4 MB/s (SHA-256 checked). Erista: SD upload 6.7–9.5 MB/s, unchanged 22 MB `sync` 1.2 s.
 
 ### Remote reboot
 - `entry 0` = plain reboot: hekate boots its autoboot entry (or Atmosphère boots directly from a non-hekate reboot payload). This is the default; `swkit setup` tells you whether it is safe on this console.
@@ -154,11 +156,11 @@ Measured on an Erista over Wi-Fi: command 10 ms, screenshot 64 ms, screen grid 5
 - `swkit reboot` then waits for HOME with the launch tile (ZR on Start frames, R+A on the profile picker, HOME on a dark screen), keeps the frames, and writes an ALERT file if it does not get there.
 
 ### Protocol (TCP 6000)
-Plain text, one command per line (`\r\n`), replies end with `\n`; binary replies have a text header with the byte count. SD paths are relative to `sdmc:/` (no spaces, `..`, empty or `.` components).
+Plain text, one command per line (`\r\n`), replies end with `\n`; binary replies have a text header with the byte count. SD paths are relative to `sdmc:/` (no `..`, empty or `.` components) and escaped: space → `%20`, `%` → `%25` (any `%XX` is decoded; control characters are refused). `fileList` / `fileHash` print names decoded.
 ```
 getVersion                 -> 2.5
 click A | press A | release A | setStick LEFT x y | touch x y | touchDraw x1 y1 x2 y2 ... | clickSeq ...
-pixelPeek                  -> JPEG as hex (stock-compatible)       pixelPeekBin -> "JPG <n>\n" + n bytes
+pixelPeek                  -> JPEG as hex                          pixelPeekBin -> "JPG <n>\n" + n bytes
 screenGrid [W H]           -> "GRID W H\n" + W*H*3 RGB bytes (default 160x90)
 pixelAt x y [x y ...]      -> "RRGGBB ..."                          screenHash -> "HASH <16 hex>"
 screenClass                -> "CLASS black|start|home|dialog|picker|lock3|other tile=<n|-1>"
@@ -170,7 +172,9 @@ netTest IP PORT [WORD]     -> console connects to IP:PORT, sends "nx-autodev net
 inputState                 -> "INPUT buttons=0x.. seen=0x.. lx= ly= rx= ry=" (seen = buttons since the previous inputState)
 fileList DIR [force]       -> "F <size> <name>" / "D - <name>" ... "END <n>"
 fileGet PATH [force]       -> "FILE <n>\n" + n bytes (connection closed on a read error)
-filePut PATH N [force]     -> N raw bytes after the line -> "OK N ..." (written to .tmp, swapped in via .bak)
+filePut PATH N [force]     -> N raw bytes after the line -> "OK N ..." (written to .tmp, swapped in via .bak; N up to 1 TiB,
+                              FAT32 cards stop at 4 GiB - 1; a bad or protected path is refused before the payload and the
+                              connection closed)
 fileHash PATH [PATH ...]   -> "<sha256|-> <size|-1> PATH" per path, then "END <n> us=<t>"
 fileDel PATH [force]       -> "OK"
 bootInfo                   -> "BOOT hw=.. mode=sys|emu|? autoboot=.. ..." + "ENTRY list=.. n=.. nand=.. stock=.. kips=.. name=.." + "END <n>"
@@ -191,8 +195,8 @@ Without a token the service is open to the LAN. Files in `sdmc:/config/nx-autode
 | Change | Why |
 |---|---|
 | Heap 4.5 MiB → 2 MiB, `sb_efficiency = 1`, capture buffer reserved once, small thread stacks | Stock crashed `am` at boot on HOS 22.5 next to other sysmodules, and lost screenshots in a fragmented heap. |
-| Replies flushed at once, 5 ms loop sleep | ~100 ms → ~10 ms per command. |
-| `pixelPeek` fallback, per-client timeouts, line / upload framing checks, leak fix | One bad client or a refused capture no longer breaks the service. |
+| Replies flushed at once, no loop sleep (poll wakes on data), several queued lines handled per wake | ~100 ms → ~2.4 ms per command; 10 pipelined commands ~4 ms. |
+| Capture via one reserved buffer, per-client timeouts, line / upload framing checks, leak fix | One bad client or a refused capture no longer breaks the service. |
 | Screen commands (`screenGrid`, `screenClass`, ...) | The console recognises HOME / Start / dialogs / picker itself, in both themes. |
 | `sysinfo`, file commands, `bootInfo`, `rebootTo`, auto-unlock, `launchTile` | Files, health, reboot back to HOME and app launch without touching the console. |
 | `perfStat`, `sysCheck`, `netTest`, `inputState`, launch counter | Telemetry without capture, a settings check, a console → PC firewall test, macro recording, and "reboot before R+A launches start failing". |
