@@ -3,7 +3,7 @@
 ## 0.3.0 (planned)
 
 ### Sysmodule
-- **Raw screen access** via the capture service's raw read stream (`capsscOpenRawScreenShotReadStream` / `capsscReadRawScreenShotReadStream`), read in chunks so it fits the 2 MiB heap:
+- **Screen classification on the console** (step 1 result: the raw stream is refused with rc 0x668ce on retail units, see experimental/step1/RESULTS.md): DC-only JPEG decode of the debug capture (160x90 block colours) serving the commands below. Originally planned: raw screen access via the capture service's raw read stream (`capsscOpenRawScreenShotReadStream` / `capsscReadRawScreenShotReadStream`), read in chunks so it fits the 2 MiB heap:
   - `pixelAt x y [x y ...]` → `RRGGBB` per point
   - `screenGrid W H` → downscaled RGB grid (binary, e.g. 64×36 ≈ 7 KB)
   - `screenHash` → perceptual hash for "changed?" / "matches reference?" checks
