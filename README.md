@@ -38,7 +38,7 @@ Requirements: Atmosphère, hekate (needed for `rebootTo`), the console on the sa
    ```
 
 `getVersion` still answers `2.5`. Identify the build by the SHA-256 of `exefs.nsp`:
-`9A451B6B8865130E50E140309D40BE1B1362BED40ABDE977003D9F2DAEC0FBF8` (tested on Erista and Mariko/OLED, Atmosphère, HOS 22.5).
+`F6D2F64DFE6728706133278EF93E81DF8D8175E269FBC8DA519CB37ADAD6A232` (0.2.0). The code is the build tested on Erista and Mariko/OLED (Atmosphère, HOS 22.5); 0.2.0 only renames the unlock flag folder and has not been re-run on hardware yet.
 
 ## Differences from stock sys-botbase 2.5
 
@@ -55,7 +55,7 @@ Requirements: Atmosphère, hekate (needed for `rebootTo`), the console on the sa
 | Optional one-shot boot unlock (`unlock_once`) | After a `rebootTo` the sysmodule presses A on the "Press A" start screen until HOME appears, then stops. |
 
 ### unlock_once
-`rebootTo` writes the flag file `sdmc:/config/bng40/unlock_once` before rebooting (`nounlock` skips it). On the next boot the sysmodule deletes the flag first (a crash can never loop it), waits for the HOME process, then classifies the screen by the JPEG size of each capture (dark < 30 KB, start screen 70–100 KB, HOME ≥ 112 KB): HOME click on a dark screen (wakes the display, at most every 8 s), A only on a start-sized frame (max 6), stop at the first HOME frame or when any application runs. Log: `sdmc:/config/bng40/unlock_once.log`. Without the flag the build behaves like stock. (The `config/bng40` folder name is compiled into this build.)
+`rebootTo` writes the flag file `sdmc:/config/switch-autodev-kit/unlock_once` before rebooting (`nounlock` skips it). On the next boot the sysmodule deletes the flag first (a crash can never loop it), waits for the HOME process, then classifies the screen by the JPEG size of each capture (dark < 30 KB, start screen 70–100 KB, HOME ≥ 112 KB): HOME click on a dark screen (wakes the display, at most every 8 s), A only on a start-sized frame (max 6), stop at the first HOME frame or when any application runs. Log: `sdmc:/config/switch-autodev-kit/unlock_once.log`. Without the flag the build behaves like stock.
 
 ## Protocol basics
 
