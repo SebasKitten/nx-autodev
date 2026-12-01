@@ -55,7 +55,7 @@ Requirements: Atmosphère, hekate (needed for `rebootTo`), the console on the sa
 | Optional one-shot boot unlock (`unlock_once`) | After a `rebootTo` the sysmodule presses A on the "Press A" start screen until HOME appears, then stops. |
 
 ### unlock_once
-`rebootTo` writes the flag file `sdmc:/config/switch-autodev-kit/unlock_once` before rebooting (`nounlock` skips it). On the next boot the sysmodule deletes the flag first (a crash can never loop it), waits for the HOME process, then classifies the screen by the JPEG size of each capture (dark < 30 KB, start screen 70–100 KB, HOME ≥ 112 KB): HOME click on a dark screen (wakes the display, at most every 8 s), A only on a start-sized frame (max 6), stop at the first HOME frame or when any application runs. Log: `sdmc:/config/switch-autodev-kit/unlock_once.log`. Without the flag the build behaves like stock.
+`rebootTo` writes the flag file `sdmc:/config/switch-autodev-kit/unlock_once` before rebooting (`nounlock` skips it). On the next boot the sysmodule deletes the flag first (a crash can never loop it), waits for the HOME process, then classifies the screen by the JPEG size of each capture (dark < 30 KB, start screen 70–100 KB, HOME ≥ 112 KB): HOME click on a dark screen (wakes the display, at most every 8 s), A only on a start-sized frame (max 6), stop at the first HOME frame or when any application runs. Log: `sdmc:/config/switch-autodev-kit/unlock_once.log`. Without the flag the build behaves like stock. It assumes the HOME lock ("press the same button three times") is **off**; with it on, the sysmodule does not unlock and `tools/switch-reboot.ps1` presses A×3 once on that screen. A lock-agnostic unlock is planned for 0.3.0 ([ROADMAP.md](ROADMAP.md)).
 
 ## Protocol basics
 
