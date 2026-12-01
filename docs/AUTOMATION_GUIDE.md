@@ -62,7 +62,7 @@ Screen classes (from the 160×90 block-colour grid). `home`, `start` and `dialog
 | `hbmenu` | homebrew menu |
 | `dialog` | dimmed screen with a box: NetLoader, close-software prompt, Sleep prompt, error dialogs |
 | `start` | "Press A" lock screen after boot / wake |
-| `lock3` | Screen Lock: "press the same button three times" (measured on a Mariko, Basic White; the sysmodule detects it too) |
+| `lock3` | Screen Lock: "press the same button three times" (measured on a Mariko, Basic White and Basic Black; the sysmodule detects it too) |
 | `picker` | "Who is using the software?" (both themes; the sysmodule detects it too) |
 | `dark` | black / very dark (display off, loading, crash) |
 | `other` | a game / your app / anything else |
