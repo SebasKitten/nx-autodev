@@ -12,7 +12,7 @@ Toolchain used for the shipped binary: devkitPro **devkitA64** (GCC 16.1) with *
    (The `Atmosphere-libs` submodule is not needed.)
 3. Apply the patch (LF line endings; on Windows use `-c core.autocrlf=false` if your checkout converted files to CRLF):
    ```
-   git apply /path/to/switch-automation-kit/src/sys-botbase-v2.5-lowmem.patch
+   git apply /path/to/switch-autodev-kit/src/sys-botbase-v2.5-lowmem.patch
    ```
    It touches `sys-botbase/source/args.c`, `sys-botbase/source/main.c` and adds `sys-botbase/source/reboot_core.h`.
 4. Build:

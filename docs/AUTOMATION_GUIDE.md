@@ -47,7 +47,7 @@ Other sysmodules: this build was made for HOS 22.5 with an overlay loader, sys-c
 | `SWITCH_LOG` | switch_control.py | JSONL audit log of every action (optional) |
 | `SWITCH_NAME` | SwitchKit.ps1 | console name for leases / alerts (default: host) |
 | `SWITCH_OWNER` | SwitchKit.ps1 | lease owner id (default: Claude Code session id, else `manual-<pid>`) |
-| `SWITCH_KIT_STATE` | SwitchKit.ps1 | folder for leases, alerts, reboot frames (default `%LOCALAPPDATA%\switch-automation-kit`); point it at a shared folder if several agents/worktrees share consoles |
+| `SWITCH_KIT_STATE` | SwitchKit.ps1 | folder for leases, alerts, reboot frames (default `%LOCALAPPDATA%\switch-autodev-kit`); point it at a shared folder if several agents/worktrees share consoles |
 
 ## 4. The control loop: observe → act → verify
 

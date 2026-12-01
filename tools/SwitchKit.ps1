@@ -10,7 +10,7 @@
 # Classifier pixel rules are for 1280x720 sys-botbase JPEGs of the default (light) HOME theme. Check them against your own frames first.
 
 $script:KitTools = $PSScriptRoot
-$script:KitState = if ($env:SWITCH_KIT_STATE) { $env:SWITCH_KIT_STATE } else { Join-Path $env:LOCALAPPDATA 'switch-automation-kit' }
+$script:KitState = if ($env:SWITCH_KIT_STATE) { $env:SWITCH_KIT_STATE } else { Join-Path $env:LOCALAPPDATA 'switch-autodev-kit' }
 Add-Type -AssemblyName System.Drawing
 
 function Get-KitPython {
@@ -80,7 +80,7 @@ function Get-HomeState([string]$Path, [int]$TileIndex = 0) {
    } finally { $img.Dispose() }
 }
 
-# ---- leases: one JSON file per console under $env:SWITCH_KIT_STATE\locks (default %LOCALAPPDATA%\switch-automation-kit\locks).
+# ---- leases: one JSON file per console under $env:SWITCH_KIT_STATE\locks (default %LOCALAPPDATA%\switch-autodev-kit\locks).
 # Point SWITCH_KIT_STATE at a shared folder when several machines / worktrees drive the same consoles.
 function Get-SwitchOwner {
    if ($env:SWITCH_OWNER) { return $env:SWITCH_OWNER }
