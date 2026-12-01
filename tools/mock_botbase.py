@@ -41,10 +41,13 @@ class State:
     stock = False
     sd = None
     token = None
+    grid = None   # (w, h, rgb) served instead of the decoded JPEG (tests)
     inputs = []
 
 
 def _grid():
+    if State.grid:
+        return State.grid
     try:
         return jpegdc.decode(State.jpeg)
     except jpegdc.JpegError:
@@ -135,13 +138,26 @@ class Handler(socketserver.StreamRequestHandler):
                 reply("SYSINFO fw=22.5.0 ams=1.10.0 hw=mariko uptime=%d battery=100 charger=1 perf=0 temp_mc=40000 "
                       "heap_free=70000 heap_used=1270000 title=%s" % (int(time.time() - T0 + 600), (State.title or "0" * 16).lower()))
             elif cmd == "rebootCaps":
-                reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%d kit=0.4.0 auth=%d memory=0"
+                reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%d kit=0.4.1 auth=%d memory=0"
                       % (int(time.time() - T0 + 600), 1 if State.token else 0))
             elif cmd == "screenClass":
                 import swkit
                 st = swkit.classify(*_grid())
                 cls = {"dark": "black", "start": "start", "home": "home", "dialog": "dialog"}.get(st["screen"], "other")
                 reply("CLASS %s tile=%d" % (cls, -1 if st["tile"] is None else st["tile"]))
+            elif cmd == "launchTile":
+                import swkit
+                st = swkit.classify(*_grid())
+                want = int(a[0]) if a and a[0].isdigit() else -1
+                if State.title:
+                    reply("ERR an application is running (close it first); no input sent")
+                elif st["screen"] != "home" or st["tile"] != want:
+                    reply("ERR not on HOME with tile %d selected (class %s tile=%d); no input sent"
+                          % (want, st["screen"], -1 if st["tile"] is None else st["tile"]))
+                else:
+                    State.inputs.append(line)
+                    State.title = "0100000000010000"
+                    reply("OK pid=123 title=%s ms=900 override=%d picker=0" % (State.title, 0 if "none" in a else 1))
             elif cmd == "pixelDiag":
                 reply("pixelDiag reserved=1 calls=0 (mock)")
             elif cmd == "rebootTo":
@@ -221,6 +237,7 @@ def configure(title="", jpeg=None, stock=False, sd=None, token=None):
     State.jpeg = jpeg or JPEG_1PX
     State.sd = sd or tempfile.mkdtemp(prefix="mock-sd-")
     State.inputs = []
+    State.grid = None
 
 
 def start_in_thread(port=0, **kw):

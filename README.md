@@ -37,7 +37,7 @@ Requirements: Atmosphère, hekate (for remote reboot), console and PC on the sam
 
 Later updates can be installed remotely: `swkit install-sysmodule sd/atmosphere/contents/430000000000000B/exefs.nsp --reboot`.
 
-Build `0.4.0`: `exefs.nsp` SHA-256 `6352B36A912D111A18AA7E760B55F55026B8C4534A03E2424C6536E62F94DED8`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2) with the Basic White and Basic Black themes; earlier builds also on Mariko/OLED.
+Build `0.4.1`: `exefs.nsp` SHA-256 `51E0BF4587CC542D39B69BCFA7921B2033E5B5084ADC7A5B2D57D9B141FAD9B4`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2) with the Basic White and Basic Black themes; earlier builds also on Mariko/OLED.
 
 ## swkit at a glance
 
@@ -50,6 +50,7 @@ swkit wait --screen hbmenu | --change | --hash H   wait for a state (timeout -> 
 swkit press A [--hold ms] [--times n] [--with-held R]
 swkit stick LEFT 0 32767 --ms 800 | touch X Y [X Y ...]
 swkit run app.nro [args] --shot-every 10     HOME -> hbmenu -> NetLoader -> nxlink, stdio log + screenshots
+swkit launch [--tile N] [--no-override]      start the HOME tile from the console (0.4.1+): HOME + tile verified, R held, picker -> hbmenu
 swkit close                                  close the running title (verifies the close dialog before A)
 swkit ls DIR | get REMOTE LOCAL [--force] | put LOCAL REMOTE [--force] | rm REMOTE | crashes [--fetch DIR]
 swkit sync LOCAL_DIR SD_DIR [--dry] [--size-only]   upload only changed files (SHA-256 compared on the console)
@@ -77,6 +78,7 @@ Measured on an Erista (Wi-Fi, 0.3.1): command round trip 10 ms, screenshot 64 ms
 | New: `fileList`, `fileGet`, `filePut`, `fileHash`, `fileDel` | SD access without FTP (`filePut` writes `<path>.tmp` and swaps it in via `<path>.bak`, so the target is never missing; receive and SD write overlap; protected paths need `force`, see [Security](#security)). |
 | Framing hardening | Lines over 22 KB, a malformed `filePut` size or an incomplete upload close the connection, so upload bytes are never run as commands. Paths with empty or `.` components are refused. |
 | New: `rebootCaps`, `rebootTo`, one-shot auto-unlock | Remote reboot into a hekate entry and back to HOME without touching the console. |
+| New: `launchTile` | Starts HOME tile N on the console: a fresh frame must show HOME with tile N selected (else no input), R is held (Atmosphère title override → hbmenu in application mode, full memory), A, A again on the profile picker, R released once the process exists. HOS 18+ has no `ns` launch call usable by a sysmodule (`ns:dev` LaunchApplication* ended at 17.0.1), so this is the HOME-menu route, done on the console. |
 | New: `screenClass`, theme-independent unlock | Start / HOME / dialog / black recognised from screen layout on the console, for Basic White and Basic Black. |
 | Optional token, memory commands off by default, protected paths | See [Security](#security). |
 | Client handling | `TCP_NODELAY`; at most 3 clients (the least recently active one is dropped for a 4th); clients idle for 10 min are dropped; buttons and sticks held by a client are released when it disconnects; `clickSeq`'s `done` goes only to the client that sent it. |
@@ -104,7 +106,8 @@ fileHash PATH [PATH ...]   -> "<sha256|-> <size|-1> PATH" per path, then "END <n
 fileDel PATH [force]       -> "OK"
 rebootCaps                 -> "rebootTo 1 ... uptime=<s> kit=<version> auth=0|1 memory=0|1"
 rebootTo E L [dry] [nounlock] [payload] [kipmatch=S] [hw=erista|mariko]
-screenClass                -> "CLASS black|start|home|dialog|other tile=<n|-1>"
+screenClass                -> "CLASS black|start|home|dialog|picker|other tile=<n|-1>"
+launchTile N [R|none]      -> "OK pid=.. title=.. ms=.. override=0|1 picker=n" | "ERR ...; no input sent"
 auth TOKEN                 -> "OK" | "OK no token" | "ERR auth (connection closed)"
 fileList DIR force / fileGet PATH force   (read-protected folders, see Security)
 ```

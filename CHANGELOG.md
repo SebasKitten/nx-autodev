@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 (2026-12-01)
+Sysmodule `exefs.nsp` SHA-256 `51E0BF4587CC542D39B69BCFA7921B2033E5B5084ADC7A5B2D57D9B141FAD9B4` (Erista, Basic White and Basic Black):
+- New `launchTile <0-5> [R|none]`: verifies HOME + tile from a fresh frame (no input otherwise, also none while an application runs), holds R (title override), presses A, presses A on the profile picker, releases R once the application process exists (at least 2 s). Reply `OK pid=.. title=.. ms=.. override=1 picker=1`. Measured: hbmenu 3.1–3.2 s after the command, picker included, in both themes.
+- Screen class `picker` on the console (and `screenClass`), measured in both themes. Why not a real launch API: libnx marks every `ns:dev` launch call as removed (LaunchApplicationForDevelop after 9.2.0, the StorageId / FromHost variants after 17.0.1); `pmshellLaunchProgram` starts a process the HOME menu does not manage.
+PC:
+- `swkit launch [--tile N] [--no-override]`; `swkit run` uses `launchTile` on 0.4.1+ consoles (R+A from the PC on older builds).
+- `classify` detects the profile picker in both themes (the old rule was light-only and unverified). 44 offline tests.
+
 ## 0.4.0 (2026-12-01)
 Renamed **switch-autodev-kit → nx-autodev** (repository, docs, folders). Sysmodule `exefs.nsp` SHA-256 `6352B36A912D111A18AA7E760B55F55026B8C4534A03E2424C6536E62F94DED8`; plus:
 - The unlock presses **ZR** instead of A on the Start screen (sysmodule and `swkit reboot`; also ZR×3 on the HOME-lock screen). Any button unlocks; ZR is ignored on HOME and by the Sleep dialog (both checked on the Erista), so a misclassified frame can no longer launch the selected tile or confirm a dialog.

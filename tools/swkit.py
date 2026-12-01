@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jpegdc  # noqa: E402
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
@@ -231,6 +231,29 @@ def caps(conn: Conn) -> dict:
     return out
 
 
+def kit_at_least(conn, want) -> bool:
+    """True when the kit sysmodule reports a version >= want (tuple), e.g. (0, 4, 1) for launchTile."""
+    if not conn.kit:
+        return False
+    try:
+        v = tuple(int(x) for x in str(caps(conn).get("kit_version") or "0").split("."))
+    except ValueError:
+        return False
+    return v >= tuple(want)
+
+
+def launch_tile(conn, tile, override=True) -> dict:
+    """Sysmodule launchTile (0.4.1+): the console checks HOME + tile itself, holds R (title override) and presses A,
+    then waits for the application process. Raises EXIT_REFUSED with the console's reason; nothing is pressed then."""
+    r = conn.query(f"launchTile {int(tile)}" + ("" if override else " none"), timeout=15)
+    if not r.startswith("OK"):
+        raise SwkitError(f"launchTile: {r}", EXIT_REFUSED, reply=r)
+    kv = parse_kv(r)
+    m = re.search(r"title=([0-9a-fA-F]{16})", r)   # raw: parse_kv would turn an all-digit id into an int
+    return {"pid": kv.get("pid"), "title_id": m.group(1).upper() if m else None, "ms": kv.get("ms"),
+            "override": bool(kv.get("override")), "picker_presses": kv.get("picker", 0)}
+
+
 def title_id(conn) -> str | None:
     """Running application id. Kit builds: sysinfo (pminfo only). getTitleID attaches a debugger to the app on every
     call (svcDebugActiveProcess), which briefly suspends it - only used on stock builds."""
@@ -317,6 +340,10 @@ def classify(w, h, rgb, tile_count=6) -> dict:
     ps, pm = spread(((280, 240), (1000, 240), (640, 240), (280, 410), (1000, 410)))
     if ps <= 4 and abs(pm - top) >= 25:   # uniform centre panel over a dimmed screen (Sleep / power dialog, both themes)
         return dict(res, screen="dialog")
+    ks, km = spread(((100, 340), (1200, 340), (100, 620), (1200, 620), (400, 450), (1000, 450)))
+    ns, nm = spread(((300, 389), (640, 389), (1000, 389)))
+    if ks <= 4 and ns <= 4 and abs(nm - km) >= 12 and abs(spread(((640, 30), (900, 250), (1200, 120)))[1] - km) >= 20:
+        return dict(res, screen="picker")   # "Who is using the software?": lower panel + separator over a blurred top (both themes)
     ls, lm = spread(((16, 40), (16, 300), (16, 600), (368, 300), (368, 40)))
     rs, rm = spread(((500, 150), (1100, 200), (500, 500), (1100, 520), (640, 250)))
     if ls <= 6 and rs <= 6 and rm - lm >= 15 and abs(lum(820, 340) - rm) >= 80:
@@ -1223,7 +1250,14 @@ def ensure_hbmenu(cfg, args, c):
             raise SwkitError("a title is suspended; pass --close to close it", EXIT_REFUSED)
         close_title(c)
         time.sleep(2)
-    hold_click(c, "R", "A", 2000)
+    if kit_at_least(c, (0, 4, 1)):
+        try:
+            launch_tile(c, tile)   # verified + timed on the console
+        except SwkitError as e:
+            if "no application started" not in str(e):   # e.g. the profile picker: handled below
+                raise
+    else:
+        hold_click(c, "R", "A", 2000)
     for _ in range(20):
         time.sleep(1.5)
         st = classify(*grab_grid(c))
@@ -1289,6 +1323,17 @@ def cmd_run(cfg, args):
         return {"ok": True, **res}
     finally:
         end_lease(cfg, prev)
+
+
+def cmd_launch(cfg, args):
+    check_alert(cfg, args)
+    check_lease(cfg, args)
+    tile = args.tile if args.tile is not None else cfg.get("tile", 0)
+    with Conn(cfg["host"], cfg["port"], timeout=20) as c:
+        if not kit_at_least(c, (0, 4, 1)):
+            raise SwkitError("launch needs nx-autodev 0.4.1+ on the console (use `run`, which falls back to R+A)", EXIT_REFUSED)
+        res = launch_tile(c, tile, override=not args.no_override)
+    return dict({"ok": True, "tile": tile}, **res)
 
 
 def cmd_close(cfg, args):
@@ -1456,6 +1501,9 @@ def build_parser():
     p.add_argument("--no-stdio", action="store_true")
     p.add_argument("--out", help="run folder (log, screenshots)")
     sp.add_parser("close", help="close the running title (HOME, X, verified close dialog, A)")
+    p = sp.add_parser("launch", help="launch the HOME tile on the console (0.4.1+): verifies HOME + tile, R held + A -> hbmenu")
+    p.add_argument("--tile", type=int, help="tile index 0-5 (default: consoles.json 'tile', else 0)")
+    p.add_argument("--no-override", action="store_true", help="plain A: start the game itself instead of hbmenu")
     p = sp.add_parser("install-sysmodule", help="upload an exefs.nsp over the running sys-botbase (needs the kit build)")
     p.add_argument("nsp")
     p.add_argument("--reboot", action="store_true", help="reboot afterwards (uses consoles.json reboot settings)")
@@ -1469,7 +1517,7 @@ COMMANDS = {
     "info": cmd_info, "sysinfo": cmd_sysinfo, "shot": cmd_shot, "grid": cmd_grid, "pixel": cmd_pixel, "screen": cmd_screen,
     "hash": cmd_hash, "wait": cmd_wait, "press": cmd_press, "stick": cmd_stick, "touch": cmd_touch, "ls": cmd_ls,
     "get": cmd_get, "put": cmd_put, "sync": cmd_sync, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
-    "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "install-sysmodule": cmd_install,
+    "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "install-sysmodule": cmd_install,
     "bench": cmd_bench,
 }
 
