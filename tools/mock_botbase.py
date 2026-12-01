@@ -34,12 +34,21 @@ class Handler(socketserver.StreamRequestHandler):
             print("mock <-", repr(line), file=sys.stderr)
             if line == "":  # flush fence: write buffered replies
                 for p in pending:
-                    self.wfile.write(p.encode("ascii") + b"\n")
+                    self.wfile.write(p if isinstance(p, bytes) else p.encode("ascii") + b"\n")
                 pending.clear()
                 continue
             parts = line.split()
             cmd = parts[0]
-            if cmd == "getVersion":
+            if cmd == "pixelPeekBin":
+                pending.append(b"JPG %d\n" % len(JPEG) + JPEG)
+            elif cmd == "rawProbe":
+                pending.append("rawProbe open_rc=0x0 read_rc=0x0 close_rc=0x0 size=3686400 (mock)")
+            elif cmd == "pixelAt":
+                pending.append(" ".join(["FFFFFF"] * ((len(parts) - 1) // 2)))
+            elif cmd == "screenGrid":
+                w, h = (int(parts[1]), int(parts[2])) if len(parts) > 2 else (64, 36)
+                pending.append(b"GRID %d %d\n" % (w, h) + b"\x80" * (w * h * 3))
+            elif cmd == "getVersion":
                 pending.append("2.5")
             elif cmd == "getTitleID":
                 pending.append(self.title or "0000000000000000")
