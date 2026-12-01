@@ -4,7 +4,7 @@ Read this before sending anything to a console. Setup, architecture and the dev 
 
 ## Basics
 - One CLI: `python tools/swkit.py [--console NAME | --host IP] <command>`. Every call prints ONE JSON object; check `ok` and the exit code (0 ok, 1 error, 2 usage, 3 busy, 4 timeout, 5 refused, 9 unreachable, 10 reboot guard refused, 11 not on HOME after a reboot; reboot codes in README).
-- Several consoles: each has its own `consoles.json` name, lease and ALERT file; always pass `--console NAME`. Only one `swkit run` per PC can capture nxlink stdio (port 28771).
+- Several consoles: each has its own `consoles.json` name, lease and ALERT file; always pass `--console NAME`. Parallel `swkit run` on several consoles is fine: app output goes through one shared listener (`swkit mux`) into each run's own `stdio.log`. Don't start your own `nxlink -s` next to it (it would take port 28771).
 - Never hardcode addresses or tokens in scripts or commits: use `consoles.json` names (git-ignored), `SWITCH_HOST`, `SWITCH_TOKEN`. Exit 5 with "requires a token" = the console has one; ask the user for it.
 - `swkit info` first. `"kit": true` = this sysmodule (fast grid, files, reboot). `false` = stock sys-botbase: input, screenshots and screen recognition still work (slower), no files / reboot / sysinfo.
 

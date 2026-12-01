@@ -2,7 +2,7 @@
 
 **Control a modded Nintendo Switch from your PC over Wi-Fi, so you or an AI agent can test homebrew on real hardware without touching the console.**
 
-It presses buttons, takes screenshots, recognises what is on screen, copies files to the SD card, starts your app and reboots the console, then reports back in a form scripts and AI agents can read. Several consoles on the same network can be driven at once.
+It presses buttons, takes screenshots, recognises what is on screen, copies files to the SD card, starts your app, captures its log output and reboots the console, then reports back in a form scripts and AI agents can read. Several consoles on the same network can be driven at once, for example one agent session per console.
 
 **How it differs from [sys-botbase](https://github.com/olliz0r/sys-botbase)** (which it is built on): sys-botbase gives you remote buttons and screenshots. nx-autodev keeps that and adds what an unattended dev loop needs: it is stable on current firmware (HOS 22.x), about 10× faster, can read the screen itself, transfers files, starts apps and reboots back to the HOME menu on its own, and refuses unsafe actions (e.g. pressing A when it is not sure what is selected). A PC tool, `swkit`, wraps all of it.
 
@@ -31,6 +31,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `sd/` | Drop-in SD files: `atmosphere/contents/430000000000000B/exefs.nsp` (+ `flags/boot2.flag`) |
 | `src/` | Patch against upstream sys-botbase + [build instructions](src/BUILD.md) |
 | `tools/swkit.py` | The CLI |
+| `tools/nxmux.py` | PC-wide nxlink stdio listener, routes app output per console (started by `swkit run`) |
 | `tools/jpegdc.py` | DC-only JPEG decoder (screen recognition on the PC with stock sys-botbase) |
 | `tools/mock_botbase.py` | Fake console for offline tests (`--stock` = stock sys-botbase behaviour) |
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
@@ -62,7 +63,7 @@ Keys: `host`, `port` (6000), `reboot_entry` / `reboot_list` (0/0 = plain reboot)
 - No limit on the number of consoles. Each one has its own address, sysmodule, lease and ALERT file; give each a name in `consoles.json` and pass `--console NAME`.
 - Several agents on one PC: share one state folder (`SWITCH_KIT_STATE`) so they see each other's leases. `run` / `reboot` / `install-sysmodule` take the lease themselves; take one with `swkit lease take --tag RUN` for longer sessions. Exit 3 = another owner drives that console.
 - Per console: at most 3 open connections (a 4th drops the least recently active one); `swkit` uses one short connection per command.
-- Per PC: nxlink's stdio port 28771 is fixed, so only one `swkit run` at a time can capture an app's `printf`. For parallel runs, log to the SD card (`swkit get`) or to your own socket.
+- App output (`printf` via `nxlinkStdio()`): libnx always sends it to TCP 28771 on the PC, so only one listener per PC can own that port. `swkit run` therefore starts one shared listener, `tools/nxmux.py`, the first time it is needed (later runs and other sessions reuse it). Each run registers its console's IP, and nxmux writes that console's output into that run's `stdio.log`, so one agent session per console works in parallel. `swkit mux` shows status and registrations; `swkit mux stop` ends it (it also exits after 1 h idle). On Windows, allow Python inbound on private networks when the firewall asks; without that no output arrives (`hint` in the run result). `--stdio direct` uses nxlink's own server as before (one run per PC).
 
 ### Commands
 ```
@@ -74,6 +75,8 @@ swkit wait --screen hbmenu | --change | --hash H [--timeout s]
 swkit press A [--hold ms] [--times n] [--with-held R] | stick LEFT 0 32767 --ms 800 | touch X Y
 swkit launch [--tile N] [--no-override]      start the HOME tile from the console: HOME + tile verified, R held, picker -> hbmenu
 swkit run app.nro [args] --shot-every 10     launch -> hbmenu -> NetLoader -> nxlink; stdio log + screenshots in a run folder
+          [--stdio mux|direct|none]          mux (default) = shared PC-wide listener, parallel consoles OK
+swkit mux [status|start|stop]                the PC-wide stdio listener (no console needed)
 swkit close                                  close the running title (verifies the close dialog before A)
 swkit ls DIR | get REMOTE LOCAL | put LOCAL REMOTE | rm REMOTE  [--force for protected paths] | crashes [--fetch DIR]
 swkit sync LOCAL_DIR SD_DIR [--dry] [--size-only]   upload only changed files (SHA-256 compared on the console)
@@ -83,7 +86,7 @@ global: --console NAME | --host IP [--port P] | --token T
 ```
 Every command prints one JSON object. Exit codes: 0 ok, 1 error, 2 usage, 3 busy (lease / ALERT), 4 timeout, 5 refused (auth, protected path, unexpected screen), 6 not back after a reboot, 7 never went down, 8 connection lost without uptime reset, 9 unreachable, 10 reboot guard refused (NAND / stock entry / kip / reboot chain), 11 back but not on HOME with the launch tile (ALERT written).
 
-Environment: `SWITCH_HOST`, `SWITCH_PORT`, `SWITCH_CONSOLE`, `SWITCH_CONSOLES`, `SWITCH_TOKEN`, `SWITCH_OWNER` (lease owner id), `SWITCH_KIT_STATE` (leases, ALERTs, frames, run folders), `NXLINK` / `DEVKITPRO`.
+Environment: `SWITCH_HOST`, `SWITCH_PORT`, `SWITCH_CONSOLE`, `SWITCH_CONSOLES`, `SWITCH_TOKEN`, `SWITCH_OWNER` (lease owner id), `SWITCH_KIT_STATE` (leases, ALERTs, frames, run folders, `nxmux/` registrations + `mux.log`), `NXLINK` / `DEVKITPRO`, `SWITCH_NXMUX_PORT` (tests only; consoles always use 28771).
 
 Measured on an Erista over Wi-Fi: command 10 ms, screenshot 64 ms, screen grid 50 ms, SD upload 6.7–9.5 MB/s, unchanged 22 MB `sync` 1.2 s, reboot to HOME ~35 s, `launch` to hbmenu ~3.2 s. Stock sys-botbase: ~100 ms per command, ~150 ms per screenshot.
 

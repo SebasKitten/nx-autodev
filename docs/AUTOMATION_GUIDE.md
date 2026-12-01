@@ -82,7 +82,7 @@ Timing (Erista, Wi-Fi): command 10 ms, `screen` ~60 ms, `shot` ~65 ms. With stoc
 4. Your app exits itself, or `swkit close`.
 
 Notes:
-- Port 28771 (nxlink stdio) is fixed: one `nxlink -s` server per PC. For two consoles at once, log to the SD card (`swkit get` afterwards) or your own socket. `stdio_bind_failed: true` in the run result means another listener held the port.
+- Port 28771 (nxlink stdio) is fixed in libnx, so `swkit run` uses one shared PC-wide listener (`tools/nxmux.py`, `--stdio mux`, default). It routes each console's output by IP into that run's `stdio.log`; nxlink's own output goes to `nxlink.log` (its "Only one usage of each socket address" line is expected there). The run ends when the app closes its stdio connection, or at `--timeout`. `mux_note` in the result = the port was held by another program (e.g. an old-style `nxlink -s`), so output was not captured. Windows firewall: allow Python inbound (private network).
 - Homebrew in application mode gets cores 0-2; core 3 is shared with the system (multi-second stalls possible).
 - Assets / configs: `swkit sync build/sd switch/myapp` uploads only changed files (SHA-256 compared on the console; 7–9 MB/s for what does change); single files with `swkit put local switch/myapp/`; logs back with `swkit get`.
 
@@ -111,7 +111,7 @@ Notes:
 
 ## 8. Several agents and consoles
 
-- No limit on the number of consoles: each one is an independent IP with its own sysmodule, lease and ALERT file. Per console: at most 3 open connections. Per PC: one `nxlink -s` stdio listener (port 28771), so only one `swkit run` with stdio at a time unless apps log to SD or their own socket.
+- No limit on the number of consoles: each one is an independent IP with its own sysmodule, lease and ALERT file. Per console: at most 3 open connections. Per PC: one stdio listener on port 28771, shared by every session through nxmux, so one agent session per console can `swkit run` in parallel and each gets only its own console's output.
 - One lease per console (`swkit lease take|release|show`); input commands refuse when another owner holds an active lease (exit 3). Leases expire (default 30 min).
 - `run`, `reboot`, `install-sysmodule` take the lease themselves and afterwards restore your own longer lease (or release it).
 - The sysmodule serves at most 3 connections; a 4th drops the least recently active one, and idle connections are dropped after 10 min. A client must close its socket on EOF, or the slot stays allocated on the console.

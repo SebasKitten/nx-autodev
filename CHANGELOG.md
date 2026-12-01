@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.3 (2026-12-02, PC only; sysmodule unchanged from 0.4.2)
+- `tools/nxmux.py`: one PC-wide nxlink stdio listener on TCP 28771 that routes each console's app output by source IP to the log its run registered. `swkit run` starts it on demand (`--stdio mux`, default), so several sessions / consoles can run apps in parallel and each gets only its own console's output; `--stdio direct` keeps nxlink's own server. Upload still uses `nxlink -s`, whose own server failing to bind is expected (`nxlink.log`).
+- `swkit mux [status|start|stop]`. Run results gain `stdio`, `stdio_connected`, `nxlink_log`, `mux_note`, `hint`.
+- 52 offline tests (two-console routing over 127.0.0.1 / 127.0.0.2, `run` through the mux with a stand-in nxlink).
+
 ## 0.4.2 (2026-12-01)
 Reboot planner. Sysmodule `exefs.nsp` SHA-256 `E88EE1797F49B63AACBCDD2F40B8E3267D827DCD740E1C27E5307A2AA54331B6` (Erista, sysMMC):
 - Default is "boot the way it booted": entry 0 = plain reboot on both models (Mariko too when hekate has autoboot; refused without autoboot).
