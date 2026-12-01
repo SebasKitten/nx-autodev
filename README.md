@@ -37,7 +37,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.4.2`: `exefs.nsp` SHA-256 `E88EE1797F49B63AACBCDD2F40B8E3267D827DCD740E1C27E5307A2AA54331B6`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes); earlier builds also on Mariko (OLED).
+Build `0.4.2`: `exefs.nsp` SHA-256 `E88EE1797F49B63AACBCDD2F40B8E3267D827DCD740E1C27E5307A2AA54331B6`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy `sd/` to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -87,6 +87,8 @@ global: --console NAME | --host IP [--port P] | --token T
 Every command prints one JSON object. Exit codes: 0 ok, 1 error, 2 usage, 3 busy (lease / ALERT), 4 timeout, 5 refused (auth, protected path, unexpected screen), 6 not back after a reboot, 7 never went down, 8 connection lost without uptime reset, 9 unreachable, 10 reboot guard refused (NAND / stock entry / kip / reboot chain), 11 back but not on HOME with the launch tile (ALERT written).
 
 Environment: `SWITCH_HOST`, `SWITCH_PORT`, `SWITCH_CONSOLE`, `SWITCH_CONSOLES`, `SWITCH_TOKEN`, `SWITCH_OWNER` (lease owner id), `SWITCH_KIT_STATE` (leases, ALERTs, frames, run folders, `nxmux/` registrations + `mux.log`), `NXLINK` / `DEVKITPRO`, `SWITCH_NXMUX_PORT` (tests only; consoles always use 28771).
+
+Uploads to several consoles run in parallel (one TCP connection each, nothing shared on the PC); the Wi-Fi airtime is shared. Measured with a PC on 1 Gbit Ethernet, 64 MB random file: OLED alone 14.5 MB/s, Erista alone 9.4 MB/s, both at once 8.0 + 8.3 MB/s (16.3 MB/s combined).
 
 Measured on an Erista over Wi-Fi: command 10 ms, screenshot 64 ms, screen grid 50 ms, SD upload 6.7–9.5 MB/s, unchanged 22 MB `sync` 1.2 s, reboot to HOME ~35 s, `launch` to hbmenu ~3.2 s. Stock sys-botbase: ~100 ms per command, ~150 ms per screenshot.
 
