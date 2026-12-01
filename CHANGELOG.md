@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.2 (2026-12-01)
+Reboot planner. Sysmodule `exefs.nsp` SHA-256 `E88EE1797F49B63AACBCDD2F40B8E3267D827DCD740E1C27E5307A2AA54331B6` (Erista, sysMMC):
+- Default is "boot the way it booted": entry 0 = plain reboot on both models (Mariko too when hekate has autoboot; refused without autoboot).
+- Kip guard is opt-in (`kipmatch=`); the old `hoc` default is gone, so clean consoles without overclocking work out of the box.
+- NAND guard: the target entry must boot the running NAND (Atmosphère spl config 65007 vs `emummcforce` / `emummc_force_disable` / `emummc.ini`); `nandany` overrides. `stock=1` entries are refused.
+- Erista reboot-chain check: `reboot_payload.bin` present, `power_menu_reboot_function=payload`, hekate autoboot set; `chainok` for modchip boots.
+- New `bootInfo` command (hardware, NAND mode, autoboot, reboot payload, every entry with NAND / kips / stock).
+PC:
+- `swkit setup [--entry N --list L] [--kipmatch S] [--chain-ok] [--save NAME]`: reads `bootInfo`, recommends an entry (or returns a `question` for the user), dry-runs it, saves to consoles.json.
+- `swkit reboot --nand-any --chain-ok`; exit 10 for every guard refusal.
+- README split: short human intro on top, technical reference below. 50 offline tests.
+
 ## 0.4.1 (2026-12-01)
 Sysmodule `exefs.nsp` SHA-256 `51E0BF4587CC542D39B69BCFA7921B2033E5B5084ADC7A5B2D57D9B141FAD9B4` (Erista, Basic White and Basic Black):
 - New `launchTile <0-5> [R|none]`: verifies HOME + tile from a fresh frame (no input otherwise, also none while an application runs), holds R (title override), presses A, presses A on the profile picker, releases R once the application process exists (at least 2 s). Reply `OK pid=.. title=.. ms=.. override=1 picker=1`. Measured: hbmenu 3.1–3.2 s after the command, picker included, in both themes.

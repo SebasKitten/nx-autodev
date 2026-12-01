@@ -42,6 +42,8 @@ class State:
     sd = None
     token = None
     grid = None   # (w, h, rgb) served instead of the decoded JPEG (tests)
+    boot = ["BOOT hw=mariko mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
+            "ENTRY list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW (sysMMC)"]   # bootInfo reply (tests)
     inputs = []
 
 
@@ -138,7 +140,7 @@ class Handler(socketserver.StreamRequestHandler):
                 reply("SYSINFO fw=22.5.0 ams=1.10.0 hw=mariko uptime=%d battery=100 charger=1 perf=0 temp_mc=40000 "
                       "heap_free=70000 heap_used=1270000 title=%s" % (int(time.time() - T0 + 600), (State.title or "0" * 16).lower()))
             elif cmd == "rebootCaps":
-                reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%d kit=0.4.1 auth=%d memory=0"
+                reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%d kit=0.4.2 auth=%d memory=0"
                       % (int(time.time() - T0 + 600), 1 if State.token else 0))
             elif cmd == "screenClass":
                 import swkit
@@ -158,6 +160,10 @@ class Handler(socketserver.StreamRequestHandler):
                     State.inputs.append(line)
                     State.title = "0100000000010000"
                     reply("OK pid=123 title=%s ms=900 override=%d picker=0" % (State.title, 0 if "none" in a else 1))
+            elif cmd == "bootInfo":
+                for ln in State.boot:
+                    reply(ln)
+                reply("END %d" % sum(1 for x in State.boot if x.startswith("ENTRY")))
             elif cmd == "pixelDiag":
                 reply("pixelDiag reserved=1 calls=0 (mock)")
             elif cmd == "rebootTo":

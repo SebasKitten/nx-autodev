@@ -12,11 +12,11 @@ index 8f907d9..1b65a6e 100644
  
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..cfa4c50
+index 0000000..b018b17
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
 @@ -0,0 +1,682 @@
-+// autodev_ext.h - nx-autodev commands (0.4.1; called switch-autodev-kit before). Included by main.c after g_cap_buf / CAP_SIZE.
++// autodev_ext.h - nx-autodev commands (0.4.2; called switch-autodev-kit before). Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
 +//
@@ -894,7 +894,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..02c8776 100644
+index 92e6283..975bb3d 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -945,7 +945,7 @@ index 92e6283..02c8776 100644
  u64 freezeRate = 3;
  bool debugResultCodes = false;
  
-@@ -149,11 +157,49 @@ void makeClickSeq(char* seq)
+@@ -149,11 +157,57 @@ void makeClickSeq(char* seq)
      mutexUnlock(&clickMutex);
  }
  
@@ -968,19 +968,27 @@ index 92e6283..02c8776 100644
 +    //   rebootTo <entry> <list> [dry] [nounlock] [payload] [kipmatch=<s>] [hw=erista|mariko]   (Erista: plain spsmShutdown reboot when hekate autoboots that entry; payload = old bpc:ams route)
 +    if (!strcmp(argv[0], "rebootCaps"))
 +    {
-+        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%llu kit=0.4.1 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
++        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%llu kit=0.4.2 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
++        return 0;
++    }
++    if (!strcmp(argv[0], "bootInfo"))   // 0.4.2: hekate entries, NAND mode, reboot chain (for swkit setup)
++    {
++        if (!ax_sd()) { printf("ERR sdmc mount failed\n"); return 0; }
++        boot_info();
 +        return 0;
 +    }
 +    if (!strcmp(argv[0], "rebootTo"))
 +    {
 +        if (argc < 3) { printf("[reboot] usage: rebootTo <entry> <list> [dry] [nounlock] [kipmatch=s] [hw=erista|mariko]\n"); return 0; }
 +        int r_entry = atoi(argv[1]), r_list = atoi(argv[2]) & 1, r_dry = 0, r_nounlock = 0, r_payload = 0;
-+        const char* r_kip = "hoc"; const char* r_hw = NULL;
++        const char* r_kip = ""; const char* r_hw = NULL; int r_nandany = 0, r_chainok = 0;   // 0.4.2: kip guard opt-in
 +        for (int i = 3; i < argc; i++)
 +        {
 +            if (!strcmp(argv[i], "dry")) r_dry = 1;
 +            else if (!strcmp(argv[i], "nounlock")) r_nounlock = 1;
 +            else if (!strcmp(argv[i], "payload")) r_payload = 1;
++            else if (!strcmp(argv[i], "nandany")) r_nandany = 1;
++            else if (!strcmp(argv[i], "chainok")) r_chainok = 1;
 +            else if (!strncmp(argv[i], "kipmatch=", 9)) r_kip = argv[i] + 9;
 +            else if (!strncmp(argv[i], "hw=", 3)) r_hw = argv[i] + 3;
 +        }
@@ -988,14 +996,14 @@ index 92e6283..02c8776 100644
 +        if (!ax_sd()) { printf("[reboot] sdmc mount failed, aborting\n"); return 0; }
 +        printf("[reboot] sys-botbase rebootTo entry=%d list=%d%s%s\n", r_entry, r_list, r_dry ? " dry" : "", r_nounlock ? " nounlock" : "");
 +        fflush(stdout);
-+        int issued = reboot_run(r_entry, r_list, r_kip, r_dry, r_hw, r_nounlock, r_payload);
++        int issued = reboot_run(r_entry, r_list, r_kip, r_dry, r_hw, r_nounlock, r_payload, r_nandany, r_chainok);
 +        if (issued) { ax_sd_ok = 0; printf("[reboot] reboot call issued, console still running\n"); }   // reboot_run unmounted sdmc
 +        return 0;
 +    }
  
      //peek <address in hex or dec> <amount of bytes in hex or dec>
      if (!strcmp(argv[0], "peek"))
-@@ -562,27 +608,60 @@ int argmain(int argc, char** argv)
+@@ -562,27 +616,60 @@ int argmain(int argc, char** argv)
          printf("%d\n", isRunning);
      }
  
@@ -1072,7 +1080,7 @@ index 92e6283..02c8776 100644
      if (!strcmp(argv[0], "getVersion")) {
          printf("%s\n", VERSION_S);
      }
-@@ -978,6 +1057,24 @@ void del_from_pfds(struct pollfd pfds[], int i, int* fd_count)
+@@ -978,6 +1065,24 @@ void del_from_pfds(struct pollfd pfds[], int i, int* fd_count)
      (*fd_count)--;
  }
  
@@ -1097,7 +1105,7 @@ index 92e6283..02c8776 100644
  int main()
  {
      char* linebuf = malloc(sizeof(char) * MAX_LINE_LENGTH);
-@@ -999,9 +1096,11 @@ int main()
+@@ -999,9 +1104,11 @@ int main()
  
      initFreezes();
  
@@ -1111,7 +1119,7 @@ index 92e6283..02c8776 100644
      if (R_SUCCEEDED(rc))
          rc = threadStart(&freezeThread);
  
-@@ -1025,12 +1124,20 @@ int main()
+@@ -1025,12 +1132,20 @@ int main()
  
      flashLed();
  
@@ -1133,7 +1141,7 @@ index 92e6283..02c8776 100644
              if (pfds[i].revents & POLLIN)
              {
                  if (pfds[i].fd == listenfd)
-@@ -1038,7 +1145,20 @@ int main()
+@@ -1038,7 +1153,20 @@ int main()
                      newfd = accept(listenfd, (struct sockaddr*)&client, (socklen_t*)&c);
                      if (newfd != -1)
                      {
@@ -1154,7 +1162,7 @@ index 92e6283..02c8776 100644
                      }
                      else {
                          svcSleepThread(1e+9L);
-@@ -1054,11 +1174,10 @@ int main()
+@@ -1054,11 +1182,10 @@ int main()
                      bool readEnd = false;
                      int readBytesSoFar = 0;
                      while (!readEnd) {
@@ -1168,7 +1176,7 @@ index 92e6283..02c8776 100644
                              readEnd = true;
                          }
                          else
-@@ -1071,11 +1190,19 @@ int main()
+@@ -1071,11 +1198,19 @@ int main()
                                  fflush(stdout);
                                  dup2(pfds[i].fd, STDOUT_FILENO);
  
@@ -1188,7 +1196,7 @@ index 92e6283..02c8776 100644
                              }
                          }
                      }
-@@ -1086,6 +1213,11 @@ int main()
+@@ -1086,6 +1221,11 @@ int main()
          if (fr_count == 0)
              freeze_thr_state = Idle;
          mutexUnlock(&freezeMutex);
@@ -1200,7 +1208,7 @@ index 92e6283..02c8776 100644
          svcSleepThread(mainLoopSleepTime * 1e+6L);
      }
  
-@@ -1249,7 +1381,7 @@ void sub_click(void* arg)
+@@ -1249,7 +1389,7 @@ void sub_click(void* arg)
              clickSequence(currentClick, &clickToken);
              free(currentClick); currentClick = NULL;
              mutexUnlock(&clickMutex);
@@ -1211,10 +1219,10 @@ index 92e6283..02c8776 100644
          clickToken = 0;
 diff --git a/sys-botbase/source/reboot_core.h b/sys-botbase/source/reboot_core.h
 new file mode 100644
-index 0000000..6c3ce87
+index 0000000..1dd7423
 --- /dev/null
 +++ b/sys-botbase/source/reboot_core.h
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,371 @@
 +// reboot_core.h - reboot logic of the custom sys-botbase build
 +// ("rebootTo" command, no applet launch needed). Nothing on the SD is modified except the
 +// optional sdmc:/config/nx-autodev/unlock_once flag. Caller must have fsdevMountSdmc()'d. Formats follow hekate's public source (boot config ini, RTC reboot reason).
@@ -1238,7 +1246,7 @@ index 0000000..6c3ce87
 +// Walks the boot entries of one list in hekate's order. list 0 = hekate_ipl.ini, list 1 = ini/*.ini (alphabetical, numbering
 +// continues per list; ini/ numbering is an assumption). For every entry prints its body (list mode) or, when idx == want, records
 +// whether a kip1= line matches `match` (case-insensitive substring).
-+typedef struct { int found; int has_kip; int kip_ok; char kipline[256]; char name[96]; } Sel;
++typedef struct { int found; int has_kip; int kip_ok; int nand; int stock; char kipline[256]; char kips[160]; char name[96]; } Sel;   // nand: -1 = follows emummc.ini, 0 = forced sysMMC, 1 = forced emuMMC
 +static const char* ci_strstr(const char* h, const char* n) {
 +    size_t nl = strlen(n);
 +    for (; *h; h++) if (!strncasecmp(h, n, nl)) return h;
@@ -1263,8 +1271,14 @@ index 0000000..6c3ce87
 +        }
 +        if (!in_entry || !ln[0] || ln[0] == '#' || ln[0] == ';') continue;
 +        if (print && shown++ < 40) printf("        %s\n", ln);
++        if (cur == want && !strncasecmp(ln, "emummcforce=", 12) && atoi(ln + 12)) sel->nand = 1;
++        if (cur == want && !strncasecmp(ln, "emummc_force_disable=", 21) && atoi(ln + 21)) sel->nand = 0;
++        if (cur == want && !strncasecmp(ln, "stock=", 6) && atoi(ln + 6)) sel->stock = 1;
 +        if (cur == want && !strncasecmp(ln, "kip1=", 5)) {
 +            sel->has_kip = 1;
++            { const char* b = strrchr(ln + 5, '/'); b = b ? b + 1 : ln + 5; size_t k = strlen(sel->kips);
++              if (k + strlen(b) + 2 < sizeof sel->kips) snprintf(sel->kips + k, sizeof sel->kips - k, "%s%s", k ? "," : "", b); }
++            if (!match || !*match) continue;
 +            if (ci_strstr(ln + 5, match)) { sel->kip_ok = 1; snprintf(sel->kipline, sizeof sel->kipline, "%.250s", ln); }
 +            else if (!sel->kipline[0]) snprintf(sel->kipline, sizeof sel->kipline, "%.250s", ln);
 +        }
@@ -1272,7 +1286,7 @@ index 0000000..6c3ce87
 +    fclose(f);
 +}
 +static void walk_list(int list, int want, const char* match, Sel* sel, int print) {
-+    int idx = 0;
++    int idx = 0; sel->nand = -1;
 +    if (list == 0) { walk_ini("sdmc:/bootloader/hekate_ipl.ini", &idx, want, match, sel, print); return; }
 +    DIR* d = opendir("sdmc:/bootloader/ini");
 +    if (!d) { if (print) printf("[reboot] sdmc:/bootloader/ini: not found\n"); return; }
@@ -1306,6 +1320,66 @@ index 0000000..6c3ce87
 +    }
 +    printf("[reboot] GUARD ok: entry %d [%s] loads kip: %s\n", entry, s.name, s.kipline);
 +    return 1;
++}
++
++// ---------------------------------------------------------------- 0.4.2 planner: NAND mode, reboot chain
++static int emummc_ini_enabled(void) {   // sdmc:/emummc/emummc.ini [emummc] enabled=<n>: what hekate / fusee boot when an entry does not force it
++    FILE* f = fopen("sdmc:/emummc/emummc.ini", "r"); if (!f) return 0;
++    char ln[160]; int in = 0, en = 0;
++    while (fgets(ln, sizeof ln, f)) {
++        if (ln[0] == '[') { in = !strncasecmp(ln, "[emummc]", 8); continue; }
++        if (in && !strncasecmp(ln, "enabled=", 8)) en = atoi(ln + 8) != 0;
++    }
++    fclose(f); return en;
++}
++static int current_nand(void) {   // Atmosphere exosphere config item 65007 (ExosphereEmummcType): 0 = sysMMC; -1 = unreadable
++    u64 v = 0; if (R_FAILED(splInitialize())) return -1;
++    Result rc = splGetConfig((SplConfigItem)65007, &v); splExit();
++    return R_FAILED(rc) ? -1 : (v != 0);
++}
++static int entry_nand(const Sel* s) { return s->nand >= 0 ? s->nand : (s->stock ? 0 : emummc_ini_enabled()); }
++static const char* nand_name(int n) { return n < 0 ? "?" : n ? "emu" : "sys"; }
++static int reboot_payload_kind(void) {   // atmosphere/reboot_payload.bin: 0 none, 1 hekate, 2 other (e.g. fusee)
++    FILE* f = fopen("sdmc:/atmosphere/reboot_payload.bin", "rb"); if (!f) return 0;
++    u8 b[HK_IPL_VER_OFF + 4]; size_t n = fread(b, 1, sizeof b, f); fclose(f);
++    if (n < sizeof b) return 2;
++    u32 m; memcpy(&m, b + HK_IPL_VER_OFF, 4); return m == HK_IPL_MAGIC ? 1 : 2;
++}
++static void reboot_function(char* out, size_t n) {   // atmosphere/config/system_settings.ini power_menu_reboot_function (default payload)
++    snprintf(out, n, "payload");
++    FILE* f = fopen("sdmc:/atmosphere/config/system_settings.ini", "r"); if (!f) return;
++    char ln[200];
++    while (fgets(ln, sizeof ln, f)) {
++        char* p = ln; while (*p == ' ' || *p == '\t') p++;
++        if (*p == ';' || *p == '#' || strncasecmp(p, "power_menu_reboot_function", 26)) continue;
++        char* v = strchr(p, '!'); if (!v) v = strchr(p, '='); if (!v) continue; v++;
++        while (*v == ' ') v++;
++        size_t k = 0; while (v[k] && v[k] != '\r' && v[k] != '\n' && v[k] != ' ' && k + 1 < n) { out[k] = v[k]; k++; } out[k] = 0;
++    }
++    fclose(f);
++}
++static int detect_erista(int* ok) {
++    u64 t = 0; Result rc = splInitialize();
++    if (R_SUCCEEDED(rc)) { rc = splGetConfig(SplConfigItem_HardwareType, &t); splExit(); }
++    *ok = R_SUCCEEDED(rc); return t <= 1;   // SplHardwareType: Icosa 0, Copper 1 = Erista; Hoag 2, Iowa 3, Calcio 4, Aula 5 = Mariko
++}
++static int hekate_autoboot(int* ab, int* abl);
++// bootInfo: everything a setup tool needs to pick a reboot entry, machine readable
++static void boot_info(void) {
++    int ok, erista = detect_erista(&ok), ab = 0, abl = 0; char fn[32]; reboot_function(fn, sizeof fn);
++    if (!hekate_autoboot(&ab, &abl)) ab = -1;
++    static const char* const rp[] = { "none", "hekate", "other" };
++    printf("BOOT hw=%s mode=%s autoboot=%d autoboot_list=%d reboot_payload=%s reboot_fn=%s emummc_ini=%d\n", ok ? (erista ? "erista" : "mariko") : "?",
++           nand_name(current_nand()), ab, abl, rp[reboot_payload_kind()], fn, emummc_ini_enabled());
++    int n = 0;
++    for (int list = 0; list < 2; list++)
++        for (int e = 1; e <= 32; e++) {
++            Sel s; memset(&s, 0, sizeof s); walk_list(list, e, "", &s, 0);
++            if (!s.found) break;
++            printf("ENTRY list=%d n=%d nand=%s forced=%d stock=%d kips=%s name=%s\n", list, e, nand_name(entry_nand(&s)), s.nand >= 0, s.stock, s.kips[0] ? s.kips : "-", s.name);
++            n++;
++        }
++    printf("END %d\n", n);
 +}
 +
 +// ---------------------------------------------------------------- Erista: payload patch
@@ -1418,20 +1492,45 @@ index 0000000..6c3ce87
 +// Returns 0 = nothing rebooted (dry run or a refusal / failure, the reason is printed), 1 = the reboot call was issued but this process still runs
 +// (the caller should wait; the console did not reboot). hw: "erista" / "mariko" / NULL = detect. entry 0 = plain reboot (Erista only).
 +// allow_payload: Erista only, entry differs from hekate's autoboot: use the (known-hanging) bpc:ams payload route instead of refusing.
-+static int reboot_run(int entry, int list, const char* kmatch, int dry, const char* hw, int nounlock, int allow_payload) {
++static int reboot_run(int entry, int list, const char* kmatch, int dry, const char* hw, int nounlock, int allow_payload, int nandany, int chainok) {
 +    bool erista;
-+    if (hw) erista = !strcmp(hw, "erista");
++    if (hw && *hw) erista = !strcmp(hw, "erista");
 +    else {
-+        u64 t = 0; Result rc = splInitialize();
-+        if (R_SUCCEEDED(rc)) { rc = splGetConfig(SplConfigItem_HardwareType, &t); splExit(); }
-+        if (R_FAILED(rc)) { printf("[reboot] hardware type unreadable rc=0x%x, aborting (no reboot)\n", (unsigned)rc); return 0; }
-+        erista = t <= 1;   // SplHardwareType: Icosa 0, Copper 1 = Erista; Hoag 2, Iowa 3, Calcio 4, Aula 5 = Mariko
-+        printf("[reboot] hardware type %u -> %s\n", (unsigned)t, erista ? "Erista (T210)" : "Mariko (T210B01)");
++        int ok; erista = detect_erista(&ok);
++        if (!ok) { printf("[reboot] hardware type unreadable, aborting (no reboot)\n"); return 0; }
++        printf("[reboot] hardware: %s\n", erista ? "Erista (T210)" : "Mariko (T210B01)");
 +    }
 +    printf("[reboot] plan: entry=%d list=%d %s%s\n", entry, list, erista ? "erista" : "mariko", dry ? " DRY" : "");
-+    // kip guard (example: on a test Mariko the first hekate entry boots WITHOUT the hoc kip; only the kip entry carries the
-+    // overclock config). Mariko: entry must have a kip1= line containing kmatch; Erista: if the entry uses a kip it must match.
-+    if (entry > 0 && !kip_guard(list, entry, kmatch, !erista)) { printf("[reboot] no reboot (guard)\n"); return 0; }
++    // 0.4.2: entry 0 = 'boot the way it booted': hekate's autoboot entry (or Atmosphere directly from a non-hekate reboot payload).
++    int ab = 0, abl = 0, has_ab = hekate_autoboot(&ab, &abl) && ab > 0;
++    int te = entry, tl = list;
++    if (entry <= 0 && has_ab) { te = ab; tl = abl; printf("[reboot] entry 0 -> hekate autoboot entry %d list %d\n", te, tl); }
++    Sel s; memset(&s, 0, sizeof s); s.nand = -1;
++    if (te > 0) {
++        walk_list(tl, te, kmatch, &s, 0);
++        if (!s.found) { printf("[reboot] GUARD: entry %d (list %d) not found in the hekate ini, refusing\n", te, tl); return 0; }
++        printf("[reboot] target [%s] kips=%s%s\n", s.name, s.kips[0] ? s.kips : "-", s.stock ? " stock=1" : "");
++        if (s.stock) { printf("[reboot] GUARD: entry %d boots stock firmware (no CFW, no remote access afterwards), refusing\n", te); return 0; }
++    }
++    // NAND guard: never switch between sysMMC and emuMMC by accident (automatic, no configuration)
++    int cur = current_nand(), tn = te > 0 ? entry_nand(&s) : emummc_ini_enabled();
++    printf("[reboot] NAND: running %sMMC, target %sMMC\n", nand_name(cur), nand_name(tn));
++    if (cur >= 0 && tn != cur && !nandany) { printf("[reboot] GUARD: the reboot would switch from %sMMC to %sMMC, refusing (nandany to allow)\n", nand_name(cur), nand_name(tn)); return 0; }
++    if (cur < 0) printf("[reboot] NAND mode unreadable: guard skipped\n");
++    // kip guard: opt-in (kipmatch=<s>), e.g. to make sure an overclock kip is loaded again
++    if (kmatch && *kmatch) {
++        if (te <= 0) { printf("[reboot] GUARD: kipmatch=%s needs a known target entry (hekate autoboot or entry=<n>), refusing\n", kmatch); return 0; }
++        if (!s.kip_ok) { printf("[reboot] GUARD: entry %d [%s] loads no kip containing \"%s\" (kips: %s), refusing\n", te, s.name, kmatch, s.kips[0] ? s.kips : "none"); return 0; }
++        printf("[reboot] kip guard ok: %s\n", s.kipline);
++    }
++    printf("[reboot] GUARD ok\n");
++    if (erista && !chainok) {   // without a modchip only Atmosphere's reboot-to-payload brings the console back into CFW
++        char fn[32]; reboot_function(fn, sizeof fn); int rpk = reboot_payload_kind();
++        if (strcasecmp(fn, "payload")) { printf("[reboot] CHAIN: power_menu_reboot_function=%s: a reboot would not come back into CFW (needs 'payload'), refusing (chainok if a modchip boots it)\n", fn); return 0; }
++        if (!rpk) { printf("[reboot] CHAIN: no atmosphere/reboot_payload.bin: a reboot would boot stock firmware, refusing (chainok if a modchip boots it)\n"); return 0; }
++        if (rpk == 1 && entry <= 0 && !has_ab) { printf("[reboot] CHAIN: reboot payload is hekate without an autoboot entry: it would stop in the hekate menu, refusing (set autoboot or pass entry=<n>)\n"); return 0; }
++        printf("[reboot] CHAIN ok: reboot payload %s, power_menu_reboot_function=%s\n", rpk == 1 ? "hekate" : "other", fn);
++    }
 +    if (erista) {
 +        int via_payload = 0;
 +        if (entry > 0) {
@@ -1465,7 +1564,14 @@ index 0000000..6c3ce87
 +        plain_reboot();
 +        return 1;
 +    }
-+    if (entry <= 0) { printf("[reboot] Mariko needs entry=<n> (plain reboot would stop in the hekate menu), aborting\n"); return 0; }
++    if (entry <= 0) {   // 0.4.2: plain reboot when hekate autoboots (the modchip starts hekate, hekate its autoboot entry)
++        if (!has_ab) { printf("[reboot] Mariko: hekate has no autoboot entry, a plain reboot would stop in its menu; pass entry=<n> (see swkit setup), aborting\n"); return 0; }
++        if (dry) { printf("[reboot] dry: not rebooting\n"); return 0; }
++        write_unlock_flag(nounlock);
++        printf("[reboot] plain reboot (hekate autoboot)\n"); fflush(stdout); fsdevUnmountAll();
++        plain_reboot();
++        return 1;
++    }
 +    // Mariko
 +    if (entry > 15) { printf("[reboot] RTC reason holds a 4-bit entry (<= 15), aborting\n"); return 0; }
 +    u16 rr = (u16)(1u /*REBOOT_REASON_SELF*/ | ((u32)entry << 4) | ((u32)list << 8));
@@ -1474,12 +1580,12 @@ index 0000000..6c3ce87
 +    if (dry) { printf("[reboot] dry: not writing RTC / rebooting\n"); return 0; }
 +    Result rc = i2cInitialize();
 +    if (R_FAILED(rc)) { printf("[reboot] i2cInitialize rc=0x%x, aborting\n", (unsigned)rc); return 0; }
-+    I2cSession s;
-+    rc = i2cOpenSession(&s, I2cDevice_Max77620Rtc);
++    I2cSession is;
++    rc = i2cOpenSession(&is, I2cDevice_Max77620Rtc);
 +    if (R_FAILED(rc)) { printf("[reboot] i2cOpenSession rc=0x%x, aborting\n", (unsigned)rc); i2cExit(); return 0; }
 +    bool ok = false;
-+    for (int a = 0; a < 3 && !ok; a++) ok = rtc_set_reason(&s, val1, val2) && rtc_verify(&s, val1, val2);
-+    i2csessionClose(&s); i2cExit();
++    for (int a = 0; a < 3 && !ok; a++) ok = rtc_set_reason(&is, val1, val2) && rtc_verify(&is, val1, val2);
++    i2csessionClose(&is); i2cExit();
 +    if (!ok) { printf("[reboot] RTC write/verify failed, aborting (no reboot)\n"); return 0; }
 +    printf("[reboot] RTC reason set + verified, rebooting\n");
 +    write_unlock_flag(nounlock);

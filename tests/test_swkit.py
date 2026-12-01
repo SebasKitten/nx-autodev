@@ -193,7 +193,57 @@ class KitTest(unittest.TestCase):
         self.assertEqual(rc, 0, r)
 
 
+def _info(boot, *entries):
+    return swkit.parse_boot_info(["BOOT " + boot] + ["ENTRY " + e for e in entries] + ["END %d" % len(entries)])
+
+
+class RebootPlanTest(unittest.TestCase):
+    def test_plain_reboot_when_autoboot_matches(self):
+        p = swkit.plan_reboot(_info("hw=erista mode=sys autoboot=1 autoboot_list=0 reboot_payload=hekate reboot_fn=payload emummc_ini=0",
+                                    "list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW sysMMC"))
+        self.assertEqual(p["recommended"]["entry"], 0)
+        self.assertIsNone(p["question"])
+        self.assertTrue(p["chain_ok"])
+
+    def test_emunand_user_never_gets_sysnand_entry(self):
+        p = swkit.plan_reboot(_info("hw=mariko mode=emu autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=1",
+                                    "list=0 n=1 nand=sys forced=1 stock=0 kips=- name=CFW sysMMC",
+                                    "list=0 n=2 nand=emu forced=0 stock=0 kips=- name=CFW emuMMC",
+                                    "list=0 n=3 nand=sys forced=0 stock=1 kips=- name=Stock"))
+        self.assertEqual((p["recommended"]["entry"], p["recommended"]["list"]), (2, 0))   # autoboot is sysMMC: not usable
+
+    def test_no_kip_needed_and_kip_opt_in(self):
+        info = _info("hw=mariko mode=sys autoboot=0 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
+                     "list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW",
+                     "list=0 n=2 nand=sys forced=0 stock=0 kips=hoc.kip name=CFW OC")
+        p = swkit.plan_reboot(info)
+        self.assertIsNone(p["recommended"])                     # two candidates, no autoboot: ask the user
+        self.assertIn("ask the user", p["question"])
+        p = swkit.plan_reboot(info, kipmatch="hoc")
+        self.assertEqual(p["recommended"]["entry"], 2)
+
+    def test_erista_broken_chain(self):
+        p = swkit.plan_reboot(_info("hw=erista mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=normal emummc_ini=0",
+                                    "list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW"))
+        self.assertFalse(p["chain_ok"])
+        self.assertEqual(len(p["warnings"]), 2)
+
+    def test_erista_entry_must_be_autoboot(self):
+        p = swkit.plan_reboot(_info("hw=erista mode=sys autoboot=1 autoboot_list=0 reboot_payload=hekate reboot_fn=payload emummc_ini=0",
+                                    "list=0 n=1 nand=sys forced=0 stock=0 kips=- name=A", "list=0 n=2 nand=sys forced=0 stock=0 kips=- name=B"),
+                              entry=2)
+        self.assertIn("autoboot", p["question"])
+
+
 class KitOnlyTest(KitTest):
+    def test_setup_saves_console(self):
+        cj = os.path.join(self.tmp, "consoles_setup.json")
+        rc, r = self.sw("setup", "--save", "mybox", env={"SWITCH_CONSOLES": cj})
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(r["recommended"]["entry"], 0)
+        saved = json.load(open(cj))["mybox"]
+        self.assertEqual((saved["reboot_entry"], saved["hw"], saved["host"]), (0, "mariko", "127.0.0.1"))
+
     def test_launch_tile(self):
         rgb = open(os.path.join(DATA, "screens", "light_home_tile1.rgb"), "rb").read()
         mock_botbase.State.grid = (160, 90, rgb)

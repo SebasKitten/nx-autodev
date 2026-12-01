@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jpegdc  # noqa: E402
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
@@ -575,11 +575,13 @@ def hold_click(conn, held, clicked, ms=2000):
 
 # ---------------------------------------------------------------- reboot
 
-def reboot_cmd(cfg, entry, lst, dry=False, nounlock=False, kipmatch="", hw="", payload=False, back_wait=240.0):
-    """rebootTo; returns (code, lines). 0 confirmed, 10 kip guard, 5 aborted, 6 not back, 7 never went down, 8 no uptime reset."""
+def reboot_cmd(cfg, entry, lst, dry=False, nounlock=False, kipmatch="", hw="", payload=False, back_wait=240.0,
+               nandany=False, chainok=False):
+    """rebootTo; returns (code, lines). 0 confirmed, 10 guard (NAND / stock / kip / reboot chain), 5 aborted, 6 not back, 7 never went down, 8 no uptime reset."""
     host, port = cfg["host"], cfg["port"]
     cmd = (f"rebootTo {entry} {lst}" + (" dry" if dry else "") + (" nounlock" if nounlock else "")
-           + (" payload" if payload else "") + (f" kipmatch={kipmatch}" if kipmatch else "") + (f" hw={hw}" if hw else ""))
+           + (" payload" if payload else "") + (f" kipmatch={kipmatch}" if kipmatch else "") + (f" hw={hw}" if hw else "")
+           + (" nandany" if nandany else "") + (" chainok" if chainok else ""))
     s = socket.create_connection((host, port), timeout=5)
     out = []
     try:
@@ -618,13 +620,13 @@ def reboot_cmd(cfg, entry, lst, dry=False, nounlock=False, kipmatch="", hw="", p
                 if not ln.strip() or re.fullmatch(r"\d+\.\d+", ln.strip()):
                     continue
                 out.append(ln)
-                if (("GUARD:" in ln and "GUARD ok" not in ln) or "no reboot" in ln or "aborting" in ln or "dry:" in ln
+                if (("GUARD:" in ln and "GUARD ok" not in ln) or "CHAIN:" in ln or "no reboot" in ln or "aborting" in ln or "dry:" in ln
                         or "rebooting" in ln):
                     done = True
         txt = "\n".join(out)
-        if any("GUARD:" in l and "GUARD ok" not in l for l in out):
+        if any(("GUARD:" in l and "GUARD ok" not in l) or "CHAIN:" in l for l in out):
             return 10, out
-        if "aborting" in txt or "no reboot" in txt or "failed rc=" in txt or "unreadable" in txt or "usage:" in txt:
+        if "aborting" in txt or "no reboot" in txt or "failed rc=" in txt or "usage:" in txt:
             return 5, out
         if dry and "dry:" in txt:
             return 0, out
@@ -1140,6 +1142,113 @@ def cmd_alert(cfg, args):
     return {"ok": True, "alert": p.read_text(encoding="utf-8") if p.exists() else None}
 
 
+def parse_boot_info(lines) -> dict:
+    """bootInfo reply -> {"boot": {...}, "entries": [...]}."""
+    boot, entries = {}, []
+    for ln in lines:
+        if ln.startswith("BOOT "):
+            boot = parse_kv(ln)
+        elif ln.startswith("ENTRY "):
+            head, _, name = ln.partition(" name=")
+            e = parse_kv(head)
+            e["name"] = name
+            e["kips"] = [] if e.get("kips") in ("-", None) else str(e["kips"]).split(",")
+            entries.append(e)
+    return {"boot": boot, "entries": entries}
+
+
+def plan_reboot(info, entry=None, lst=0, kipmatch="") -> dict:
+    """Pick the reboot entry: 'boot the way it booted' (entry 0 = hekate autoboot) when that is safe, else ask the user."""
+    b, ents = info["boot"], info["entries"]
+    hw, mode = b.get("hw"), b.get("mode")
+    warn, question, rec = [], None, None
+    chain_ok = True
+    if hw == "erista":
+        if b.get("reboot_fn") != "payload":
+            chain_ok = False
+            warn.append(f"atmosphere/config/system_settings.ini power_menu_reboot_function={b.get('reboot_fn')}: a reboot would not "
+                        "come back into CFW without a modchip; set it to payload (or chainok if a modchip boots the console)")
+        if b.get("reboot_payload") == "none":
+            chain_ok = False
+            warn.append("atmosphere/reboot_payload.bin is missing: a reboot would boot stock firmware without a modchip; copy "
+                        "hekate's payload there (or chainok if a modchip boots the console)")
+    usable = [e for e in ents if not e.get("stock") and (mode not in ("sys", "emu") or e.get("nand") == mode)
+              and (not kipmatch or any(kipmatch.lower() in k.lower() for k in e["kips"]))]
+    ab, abl = b.get("autoboot", -1), b.get("autoboot_list", 0)
+    ab_entry = next((e for e in ents if e["n"] == ab and e["list"] == abl), None) if isinstance(ab, int) and ab > 0 else None
+    if entry is not None:
+        e = next((x for x in ents if x["n"] == entry and x["list"] == lst), None) if entry > 0 else ab_entry
+        if entry > 0 and not e:
+            question = f"entry {entry} (list {lst}) does not exist; pick one of the listed entries"
+        elif e and e not in usable:
+            question = f"entry {entry} [{e['name']}] is not usable (stock / other NAND / no matching kip); pick another"
+        elif hw == "erista" and entry > 0 and e is not ab_entry:
+            question = (f"on an Erista the reboot always lands on hekate's autoboot entry ({ab}); set autoboot={entry} in "
+                        "hekate (Nyx: Options) or use entry 0")
+        else:
+            rec = {"entry": entry, "list": lst}
+    elif ab_entry and ab_entry in usable:
+        rec = {"entry": 0, "list": 0, "why": f"plain reboot: hekate autoboots [{ab_entry['name']}] ({ab_entry['nand']}MMC, same as now)"}
+    elif ab_entry is None and b.get("reboot_payload") == "other" and hw == "erista":
+        rec = {"entry": 0, "list": 0, "why": "plain reboot: the reboot payload is not hekate (e.g. fusee) and boots CFW directly"}
+    elif hw == "mariko" and len(usable) == 1:
+        e = usable[0]
+        rec = {"entry": e["n"], "list": e["list"], "why": f"only usable entry [{e['name']}] ({e['nand']}MMC)"}
+    elif not usable:
+        question = "no hekate entry boots CFW on the NAND that is running now; check bootloader/hekate_ipl.ini"
+    elif hw == "erista":
+        names = ", ".join(f"{e['n']} [{e['name']}]" for e in usable)
+        question = ("hekate has no usable autoboot entry; ask the user to set autoboot in hekate (Nyx: Options) to one of: "
+                    f"{names}, then run setup again")
+    else:
+        names = ", ".join(f"{e['n']}/{e['list']} [{e['name']}]" for e in usable)
+        question = f"several entries boot CFW on {mode}MMC; ask the user which one to use ({names}), then: swkit setup --entry N [--list L] --save NAME"
+    return {"recommended": rec, "question": question, "warnings": warn, "chain_ok": chain_ok, "usable": usable}
+
+
+def cmd_setup(cfg, args):
+    """First-run helper: read the console's boot setup, pick the reboot entry, optionally save it to consoles.json."""
+    with Conn(cfg["host"], cfg["port"], timeout=10) as c:
+        if not kit_at_least(c, (0, 4, 2)):
+            raise SwkitError("setup needs nx-autodev 0.4.2+ on the console (install-sysmodule first)", EXIT_REFUSED)
+        c.send("bootInfo")
+        lines = []
+        while True:
+            ln = c.line(timeout=10)
+            lines.append(ln)
+            if ln.startswith("END") or ln.startswith("ERR"):
+                break
+    if lines[-1].startswith("ERR"):
+        raise SwkitError(f"bootInfo: {lines[-1]}", EXIT_ERR)
+    info = parse_boot_info(lines)
+    plan = plan_reboot(info, args.entry, args.list or 0, args.kipmatch)
+    out = {"ok": plan["question"] is None and plan["chain_ok"], **info, **plan}
+    rec = plan["recommended"]
+    if rec:
+        code, dl = reboot_cmd(cfg, rec["entry"], rec["list"], dry=True, kipmatch=args.kipmatch, hw=info["boot"].get("hw", ""),
+                              chainok=args.chain_ok)
+        out["dry_run"] = {"code": code, "lines": dl}
+        out["ok"] = out["ok"] and code == 0
+    if args.save and rec and out["ok"]:
+        path = Path(os.environ.get("SWITCH_CONSOLES") or "consoles.json")
+        cons = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        ent = cons.get(args.save, {})
+        ent.update(host=cfg["host"], reboot_entry=rec["entry"], reboot_list=rec["list"], hw=info["boot"].get("hw", ""))
+        if cfg["port"] != 6000:
+            ent["port"] = cfg["port"]
+        if args.kipmatch:
+            ent["kipmatch"] = args.kipmatch
+        if args.chain_ok:
+            ent["chainok"] = True
+        ent.setdefault("tile", 0)
+        cons[args.save] = ent
+        path.write_text(json.dumps(cons, indent=2) + "\n", encoding="utf-8")
+        out["saved"] = {"file": str(path), "console": args.save, "settings": ent}
+    elif args.save:
+        out["saved"] = None
+    return out
+
+
 def cmd_reboot(cfg, args):
     check_alert(cfg, args)
     entry = args.entry if args.entry is not None else cfg.get("reboot_entry", 0)
@@ -1155,7 +1264,8 @@ def cmd_reboot(cfg, args):
             raise SwkitError("this sysmodule has no rebootTo (stock build)", EXIT_REFUSED)
         if tid and not args.allow_title and not args.dry:
             raise SwkitError(f"title {tid} is running; close it first or pass --allow-title", EXIT_REFUSED)
-        code, lines = reboot_cmd(cfg, entry, lst, args.dry, args.no_unlock, kip, hw, args.payload)
+        code, lines = reboot_cmd(cfg, entry, lst, args.dry, args.no_unlock, kip, hw, args.payload,
+                                 nandany=args.nand_any, chainok=args.chain_ok or bool(cfg.get("chainok")))
         out = {"ok": code == 0, "code": code, "lines": lines, "entry": entry, "list": lst}
         if code != 0 or args.dry or args.no_home:
             if code != 0:
@@ -1475,7 +1585,9 @@ def build_parser():
     def reboot_opts(p):
         p.add_argument("--entry", type=int, help="hekate entry (consoles.json reboot_entry; Erista 0 = plain reboot)")
         p.add_argument("--list", type=int, help="0 = hekate_ipl.ini, 1 = ini/ folder")
-        p.add_argument("--kipmatch", default="")
+        p.add_argument("--kipmatch", default="", help="opt-in: the target entry must load a kip whose path contains this (e.g. an OC kip)")
+        p.add_argument("--nand-any", action="store_true", help="allow a reboot that switches between sysMMC and emuMMC")
+        p.add_argument("--chain-ok", action="store_true", help="Erista with a modchip: skip the reboot_payload.bin check (consoles.json \"chainok\")")
         p.add_argument("--hw", default="", choices=("", "erista", "mariko"))
         p.add_argument("--payload", action="store_true")
         p.add_argument("--no-unlock", action="store_true")
@@ -1486,6 +1598,12 @@ def build_parser():
         p.add_argument("--allow-title", action="store_true")
         p.add_argument("--home-timeout", type=float, default=240)
         p.add_argument("--frames", help="folder for the post-reboot frames")
+    p = sp.add_parser("setup", help="first run: read hekate entries / NAND mode / reboot chain, pick the reboot entry (0.4.2+)")
+    p.add_argument("--entry", type=int, help="use this hekate entry (0 = plain reboot) instead of the automatic pick")
+    p.add_argument("--list", type=int, default=0)
+    p.add_argument("--kipmatch", default="", help="only entries loading a kip whose path contains this (e.g. an OC kip)")
+    p.add_argument("--chain-ok", action="store_true", help="Erista booted by a modchip: skip the reboot_payload.bin check")
+    p.add_argument("--save", metavar="NAME", help="write host + reboot settings to consoles.json under NAME")
     p = sp.add_parser("reboot", help="rebootTo + verify (uptime) + back to HOME")
     reboot_opts(p)
     p.add_argument("--dry", action="store_true")
@@ -1517,7 +1635,7 @@ COMMANDS = {
     "info": cmd_info, "sysinfo": cmd_sysinfo, "shot": cmd_shot, "grid": cmd_grid, "pixel": cmd_pixel, "screen": cmd_screen,
     "hash": cmd_hash, "wait": cmd_wait, "press": cmd_press, "stick": cmd_stick, "touch": cmd_touch, "ls": cmd_ls,
     "get": cmd_get, "put": cmd_put, "sync": cmd_sync, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
-    "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "install-sysmodule": cmd_install,
+    "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "setup": cmd_setup, "install-sysmodule": cmd_install,
     "bench": cmd_bench,
 }
 
