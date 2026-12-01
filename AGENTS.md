@@ -1,54 +1,148 @@
-# AGENTS.md: driving a Switch with this kit
+# nx-autodev: guide for AI agents
 
-Read this before sending anything to a console. Setup, architecture and the dev loop: [docs/AUTOMATION_GUIDE.md](docs/AUTOMATION_GUIDE.md). Commands and protocol: [README.md](README.md).
+Read this once before sending anything to a console. It covers installing, setting up, the dev loop, the safety rules and recovery. The full command and protocol reference is in [README.md](README.md) ("Technical reference").
 
-## Basics
-- One CLI: `python tools/swkit.py [--console NAME | --host IP] <command>`. Every call prints ONE JSON object; check `ok` and the exit code (0 ok, 1 error, 2 usage, 3 busy, 4 timeout, 5 refused, 9 unreachable, 10 reboot guard refused, 11 not on HOME after a reboot; reboot codes in README).
-- Several consoles: each has its own `consoles.json` name, lease and ALERT file; always pass `--console NAME`. Parallel `swkit run` on several consoles is fine: app output goes through one shared listener (`swkit mux`) into each run's own `stdio.log`. Don't start your own `nxlink -s` next to it (it would take port 28771).
-- Never hardcode addresses or tokens in scripts or commits: use `consoles.json` names (git-ignored), `SWITCH_HOST`, `SWITCH_TOKEN`. Exit 5 with "requires a token" = the console has one; ask the user for it.
-- `swkit info` first. `"kit": true` = this sysmodule (fast grid, files, reboot). `false` = stock sys-botbase: input, screenshots and screen recognition still work (slower), no files / reboot / sysinfo.
+## 1. What you are driving
 
-## Loop: observe -> act -> verify
-1. `swkit info` — console reachable? `alert` false? `lease` free or yours? (`swkit doctor` once per session: every `fail` / `warn` has a `fix`; report `fail` items to the user.)
-2. `swkit lease take --tag <run>` for anything longer than a single command.
-3. `swkit screen` — decide from the class (`home`+`tile`, `hbmenu`, `dialog`, `error` (crash dialog), `start`, `lock3`, `picker`, `dark`, `other`; HOME / start / dialog work in both Basic White and Basic Black) and, when unsure, from `swkit shot x.jpg` (look at the image).
-4. Act with one input (`press`, `stick`, `touch`).
-5. Verify with `swkit wait --change` / `--screen X` or a new `screen` / `shot`. `"ok": true` on an input only means sys-botbase processed it.
-6. `swkit lease release` when done.
+```
+PC                                                Switch (Atmosphère + hekate)
+swkit.py ───────────────── TCP 6000 ───────────>  nx-autodev sysmodule (always running, core 3)
+                                                    input, screenshots + screen recognition, sysinfo,
+                                                    telemetry, SD files, reboot, launch, auto-unlock
+nxlink -s app.nro ──────── TCP 28280 ──────────>  hbmenu NetLoader (receives + starts the NRO)
+nxmux.py (PC-wide) <────── TCP 28771 ───────────  your app's printf (after nxlinkStdio())
+```
 
-## Hard rules
+- **Sysmodule** (`atmosphere/contents/430000000000000B/exefs.nsp`): a background service on the console, so it works on HOME, in hbmenu and inside apps. It is built on sys-botbase 2.5 and keeps its commands.
+- **swkit** (`tools/swkit.py`): the only tool you call. Python 3.8+, standard library only, Windows / Linux / macOS. Every call prints **one JSON object**; check `ok` and the exit code.
+- **nxmux** (`tools/nxmux.py`): started by `swkit run` when needed. It is the one listener on port 28771 per PC, and routes each console's app output to the run that console belongs to.
+
+Exit codes: 0 ok, 1 error, 2 usage, 3 busy (lease / ALERT), 4 timeout, 5 refused (auth, protected path, unexpected screen), 6 not back after a reboot, 7 never went down, 8 connection lost without uptime reset, 9 unreachable, 10 reboot guard refused, 11 back but not on HOME with the launch tile (ALERT written).
+
+## 2. Install and first-time setup (once per console)
+
+1. Copy the release zip's `atmosphere/` folder to the SD root (it replaces an existing sys-botbase), then reboot. Get the PC tools from the repository (`git clone`, or the release's "Source code" archive): you need `tools/` only.
+2. `swkit --host IP info` must show `"kit": true`. `false` means stock sys-botbase: input, screenshots and screen recognition still work (slower), but files, reboot, launch and telemetry don't.
+3. `swkit --host IP setup` reads the boot setup (hekate entries, NAND, autoboot, reboot payload) and recommends a reboot entry.
+   - If the JSON has a `question`, **ask the user** (show the entries), then rerun with `--entry N [--list L]`.
+   - Report `warnings` to the user, e.g. a missing reboot payload on an Erista.
+   - Never invent a `kipmatch`: set it only when the user wants a kip (e.g. an overclock kip) enforced.
+4. `swkit --host IP setup --save NAME` writes `consoles.json`. From then on use `--console NAME`, and never hardcode IPs or tokens in scripts or commits.
+5. `swkit --console NAME doctor`: one pass/fail list with a `fix` for every problem. It covers sysmodule version, auto-sleep, Screen Lock, theme, SD space, launches since boot, the reboot plan, lease, nxlink, and whether the console can reach the PC's stdio port. Tell the user about every `fail`; those are things only they can change:
+   - Auto-Sleep **Never**: sleep drops Wi-Fi.
+   - Charger connected; fixed IP (DHCP reservation).
+   - A game whose HOME tile opens hbmenu via title override (R held), on tile 0 or set as `tile`.
+   - Windows: allow Python inbound on private networks, or app output never arrives.
+   - Screen Lock ("press the same button three times") may stay on; the unlock handles it.
+6. Optional access token: if a command fails with exit 5 "requires a token", ask the user for it and pass it as `--token`, `SWITCH_TOKEN` or `"token"` in consoles.json.
+
+## 3. The loop: observe → act → verify
+
+Inputs have no acknowledgement. `"ok": true` on an input only means the sysmodule received it; only a later observation proves the effect.
+
+1. `swkit info`: reachable, `alert` false, `lease` free or yours. For anything longer than a single command: `swkit lease take --tag <run>`.
+2. `swkit screen`: decide from the class. Use `swkit shot x.jpg` and look at the image when unsure.
+3. Act with one input: `press B`, `press A --hold 500`, `stick LEFT 0 32767 --ms 800`, `touch X Y`.
+4. Verify with `swkit wait --change`, `wait --screen X [--timeout s]`, or a new `screen` / `shot`.
+5. `swkit lease release` when done.
+
+| Screen class | Meaning |
+|---|---|
+| `home` (+`tile`) | HOME menu; `tile` = selected game tile, or null |
+| `hbmenu` | homebrew menu |
+| `dialog` | dimmed screen with a box: NetLoader, close prompt, Sleep prompt |
+| `error` | "The software was closed because an error occurred." (crash); A closes it |
+| `start` | "Press A" lock screen after boot / wake |
+| `lock3` | Screen Lock: "press the same button three times" |
+| `picker` | "Who is using the software?" |
+| `dark` | black: display off, asleep, loading |
+| `other` | an app / game / settings / anything else |
+
+`home`, `start`, `dialog`, `lock3`, `picker` work in both the Basic White and Basic Black themes. For your own app's screens, record reference hashes once (`swkit hash`) and use `wait --hash H --max-dist N`, or `grid` / `pixel`.
+
+Timing: a command takes ~10 ms, `screen` ~60 ms, `shot` ~65 ms. Poll no faster than you need.
+
+## 4. Hard rules
+
 - **Never press A on HOME without a fresh frame showing the selected tile.** A on HOME launches it. No blind D-pad navigation on HOME.
-- Unlock the start screen with ZR (any button works; ZR is harmless on HOME and in dialogs). A only on dialogs you have seen or inside your own app. Profile picker -> `press A --with-held R --hold 2000`.
-- Close titles with `swkit close` (it verifies the close dialog), never HOME -> X -> A blind.
-- Respect leases: exit 3 means someone else drives the console. Never `--ignore-lease` / `lease take --force` without the user's OK.
-- An ALERT file (exit 3, `alert: true`) means a recovery failed: stop and ask a human. Don't clear it yourself unless the user says so.
-- No memory peek/poke (disabled unless the user created `config/nx-autodev/allow_memory`); don't enable it. No `--force` writes (system folders, boot files, `config/nx-autodev/`) except a sysmodule update or setting the user asked for; no `--force` reads of `Nintendo/`, `emummc/`, `backup/` unless asked.
-- New console: run `swkit --host IP setup` first. If its JSON has a `question`, ask the user (show the entries) and rerun with `--entry N`; report `warnings` to the user. Save with `setup --save NAME`. Never invent a `kipmatch`: set it only when the user wants a kip (e.g. an overclock kip) enforced.
-- Reboot only after `swkit reboot ... --dry` showed the right entry and `GUARD ok`. Exit 10 = a guard refused (wrong NAND, stock entry, missing kip, Erista reboot chain): report it, don't override with `--nand-any` / `--chain-ok` without the user's OK.
-- Don't poll faster than needed (a screen check costs ~50-150 ms); don't retry a failing command in a loop. Keep at most 3 connections per console (the sysmodule drops the least recently active one) and close a connection when it reads EOF. After two failures change approach or report.
-- Keep evidence: `swkit run` writes a run folder (stdio log, screenshots); keep it with the run's tag.
+- Unlock the start screen with **ZR**: any button unlocks it, and ZR does nothing on HOME or in dialogs. Press A only on dialogs you have seen, or inside your own app. Profile picker: `press A --with-held R --hold 2000`.
+- Close titles with `swkit close`, which verifies the close dialog. Never press HOME → X → A blind.
+- Leases: exit 3 means someone else drives the console. Never `--ignore-lease` or `lease take --force` without the user's OK.
+- An ALERT file (exit 3, `alert: true`) means an automatic recovery failed: stop and ask a human. Clear it only when the user says so (`swkit alert --clear`).
+- Reboot only after `swkit reboot --dry` showed the right entry and `GUARD ok`. Exit 10 means a guard refused (wrong NAND, stock entry, missing kip, Erista reboot chain): report it. Don't override with `--nand-any` / `--chain-ok` without the user's OK.
+- No memory peek/poke: it is disabled unless the user created `config/nx-autodev/allow_memory`, and you must not enable it.
+- No `--force` writes (system folders, boot files, `config/nx-autodev/`) except a sysmodule update or a setting the user asked for. No `--force` reads of `Nintendo/`, `emummc/`, `backup/` unless asked.
+- At most 3 connections per console (a 4th drops the least recently active one); close a connection on EOF. Don't retry a failing command in a loop: after two failures, change approach or report.
+- Keep evidence: every `swkit run` writes a run folder (stdio log, screenshots, perf.csv, crash report). Report its path.
 
-## Launch your homebrew
+## 5. Build → deploy → run
+
+1. In your app, call `socketInitializeDefault(); nxlinkStdio();` so `printf` reaches the PC.
+2. `swkit run build/app.nro [args] --shot-every 10 --timeout 300`:
+   - From hbmenu, or from HOME with the launch tile selected: it starts hbmenu on the console (title override), opens NetLoader (verified) and uploads with `nxlink -s`. Anything else gives exit 5, no blind navigation; `--close` closes a running title first.
+   - It writes `stdio.log` and timed screenshots to the run folder. It ends when the app closes its stdio connection or at `--timeout` (`--timeout-ok` for long runs).
+   - `--perf-every 1`: CPU / GPU / memory clocks, SoC / PCB temperature, battery current and voltage into `perf.csv`, with min/avg/max in the result. Overhead was measured within run-to-run noise.
+   - `--reboot-after 60`: reboots first once the console has 60+ application launches since boot. R+A launches start failing after ~80-180 per boot on HOS 22.x.
+   - **Crash:** a new Atmosphère crash report is downloaded and symbolized (with the `.elf` next to the `.nro`, or `--elf`), and the crash dialog is closed. The run then exits 1 with `crash.backtrace`, like `"PC: my_func (source/main.c:35) +0x22c"`. Report the backtrace and don't rerun the same build hoping it passes.
+3. Drive the app with `screen`, `press`, `stick`, `touch`, `wait`, or a macro (section 7).
+4. The app exits itself, or `swkit close`.
+
+Files: `swkit sync build/sd switch/myapp` uploads only changed files (SHA-256 compared on the console). Single files: `swkit put local switch/myapp/`; back with `swkit get REMOTE LOCAL`. List / delete: `ls`, `rm`. Crash reports outside `run`: `swkit crashes --fetch DIR`, then `swkit symbolize REPORT --elf app.elf`.
+
+Homebrew in application mode gets CPU cores 0-2. Core 3 is shared with the system, including this sysmodule, and can stall for seconds.
+
+## 6. Several consoles and several agents
+
+- Each console has its own name, lease and ALERT file. One agent session per console works in parallel, and app output is routed per console by nxmux. Don't start your own `nxlink -s` server next to it: it would take port 28771.
+- One command on several consoles: `swkit --console a,b run app.nro`. It prints one JSON with `codes` and `results` per console, and exits with the worst child code.
+- Agents on one PC share leases through `SWITCH_KIT_STATE` (one state folder for all).
+- Uploads to several consoles share the Wi-Fi airtime (e.g. 14.5 MB/s alone, 8 + 8 MB/s for two).
+
+## 7. Input macros
+
 ```
-swkit run build/app.nro --shot-every 10 --timeout 300
+# comment
+screen home 5          wait up to 5 s for a screen class (start every macro with one)
+press ZR [ms]          tap, optional hold time
+down B / up B          hold / release
+stick LEFT 0 32767 [ms]
+touch 640 360
+wait 0.5
+shot frame.jpg
 ```
-`swkit launch` (nx-autodev 0.4.1+) does only the launch step on the console: it refuses without pressing anything unless HOME shows the launch tile selected. `run` refuses (exit 5) unless the console is on hbmenu, or on HOME with the configured launch tile selected (`tile` in consoles.json); `--close` lets it close a running title first. It then does R+A (title override) -> hbmenu -> Y (NetLoader, verified) -> `nxlink -s`. Needs devkitPro `nxlink` (PATH, `$DEVKITPRO`, or `NXLINK`).
 
-A crash ends the run with exit 1 and `crash.backtrace` (symbolized from the `.elf` next to the `.nro`, or `--elf`); the crash dialog is already closed. Report the backtrace; don't rerun the same build hoping it passes. `--perf-every 1` adds clocks / temperatures / battery to the run (measured overhead within noise). Long batches: `--reboot-after 60`.
-On several consoles at once: `swkit --console a,b run ...` (one JSON, `results` per console).
+- `swkit macro play steps.txt [--speed 2] [--dry]`: every held button and stick is released at the end, also on errors. The same hard rules apply as for single inputs (no A on HOME).
+- `swkit macro record steps.txt --duration 30`: records what a **human** does on the console's controllers, in the same format. Quick taps are kept.
 
-## Files and crashes
-`swkit sync build/sd switch/myapp` (only changed files), `swkit put build/data.bin switch/myapp/`, `swkit get switch/myapp/log.txt .`, `swkit crashes --fetch crash/` + `swkit symbolize REPORT --elf app.elf` for a crash outside `run`.
+## 8. Reboot and recovery
 
-## Input macros
-`swkit macro play steps.txt` replays a fixed input sequence (format in README); it releases everything at the end. Same hard rules as single inputs: a macro must start with a `screen CLASS` check, and never contain A on HOME. `macro record` only records what a human does on the console.
+| Symptom | Action |
+|---|---|
+| `dark` (asleep / display off) | `swkit wake` (`--unlock` also passes Start / Screen Lock) |
+| `error` (crash dialog) | `swkit wake` or `press A`; `run` already does this |
+| `info` ok, `shot` fails ("pixelPeek returned no JPEG") | `swkit recover` |
+| many launches since boot, R+A launches hang | `swkit reboot` |
+| Atmosphère fatal screen (red text) | not recoverable remotely: human |
+| `info` fails / exit 9 that persists | console asleep, off or Wi-Fi down: human |
+| `swkit reboot` exit 6 / 7 / 11, or an ALERT | human |
 
-## Reboot and recovery
-- `swkit reboot --dry`, then `swkit reboot`: exit 0 = confirmed by uptime reset and HOME reached.
-- Screenshot fails but `info` works -> `swkit recover`.
-- `dark` screen -> `swkit wake` (`--unlock` also passes Start / Screen Lock). Crash dialog (`error`) -> `swkit wake` or `swkit press A`.
-- Stuck, or many launches since boot (`doctor` / `sysinfo` `launches`; R+A failures start around 80-180 on HOS 22.x) -> `swkit reboot`.
-- `swkit reboot` exit 6 / 7 / 11, or exit 9 that persists -> stop and ask a human.
+`swkit reboot`:
+- It refuses while a title runs (`--allow-title` for hbmenu). It sends the reboot and confirms it by connection loss plus an uptime reset.
+- It then waits for HOME with the launch tile. The sysmodule's auto-unlock presses ZR on Start and ZR ×3 on Screen Lock. Typically ~35 s to HOME.
+- Entry 0 (default) = plain reboot, the way the console booted.
+- Update the sysmodule itself: `swkit install-sysmodule exefs.nsp --reboot` (atomic write + read-back hash, then reboot to HOME).
 
-## Offline
-Test scripts against `python tools/mock_botbase.py --port 16000 [--stock] [--jpeg frame.jpg]` with `--host 127.0.0.1 --port 16000`.
+Health: `swkit sysinfo` (firmware, battery, temperature, heap, launches), `swkit perf --every 1 --duration 60`, `swkit bench` (latency).
+
+## 9. Offline testing
+
+`python tools/mock_botbase.py --port 16000 [--stock] [--jpeg frame.jpg] [--sd DIR]` emulates the sysmodule (or stock sys-botbase). Point swkit at it with `--host 127.0.0.1 --port 16000`. `python -m unittest discover -s tests` runs the suite.
+
+## 10. Session checklist
+
+1. `swkit doctor` (first session on a console) or `swkit info` → `swkit lease take --tag <run>`.
+2. `swkit screen`: get to HOME with the launch tile selected (`swkit close` if a title runs, `swkit wake` if dark).
+3. `swkit run app.nro --shot-every 10 [--perf-every 1]`.
+4. Observe / act / verify; read `crash.backtrace` if it crashed.
+5. Many launches or odd behaviour → `swkit reboot`.
+6. `swkit lease release`; report the run folder.

@@ -7,18 +7,20 @@ It presses buttons, takes screenshots, recognises what is on screen, copies file
 **How it differs from [sys-botbase](https://github.com/olliz0r/sys-botbase)** (which it is built on): sys-botbase gives you remote buttons and screenshots. nx-autodev keeps that and adds what an unattended dev loop needs: it is stable on current firmware (HOS 22.x), about 10× faster, can read the screen itself, transfers files, starts apps and reboots back to the HOME menu on its own, and refuses unsafe actions (e.g. pressing A when it is not sure what is selected). A PC tool, `swkit`, wraps all of it.
 
 **Quick start**
-1. Copy the `sd/` folder to your SD card and reboot the Switch.
-2. On the PC (Python 3.8+, nothing to install): `python tools/swkit.py --host <switch-ip> setup --save myswitch`
-3. Check everything at once: `python tools/swkit.py --console myswitch doctor`
-4. Use it: `python tools/swkit.py --console myswitch screen`, `... shot frame.jpg`, `... run myapp.nro`
+1. Download the zip from [Releases](https://github.com/SebasKitten/nx-autodev/releases), copy its `atmosphere/` folder to the root of your SD card and reboot the Switch.
+2. Get the PC tool: clone this repository (Python 3.8+, nothing to install).
+3. `python tools/swkit.py --host <switch-ip> setup --save myswitch`, then `python tools/swkit.py --console myswitch doctor`.
+4. Use it: `... screen`, `... shot frame.jpg`, `... run myapp.nro`.
 
-> Experimental. Only for consoles you own. Formerly called **switch-autodev-kit** (renamed in 0.4.0; updates migrate by themselves).
+Using an AI agent? Point it at [AGENTS.md](AGENTS.md) (also in the release zip): setup, safety rules, the dev loop and recovery in one file.
+
+> Experimental. Only for consoles you own.
 
 ---
 
 ## Technical reference (setup, configuration, commands)
 
-Everything below is written for developers and AI agents that set up and drive consoles. Agent rules: [AGENTS.md](AGENTS.md). Full dev-loop guide: [docs/AUTOMATION_GUIDE.md](docs/AUTOMATION_GUIDE.md).
+Everything below is written for developers and AI agents that set up and drive consoles. Agents: read [AGENTS.md](AGENTS.md) first.
 
 ### Requirements
 - Switch with Atmosphère (Erista or Mariko, sysMMC or emuMMC). hekate is needed for remote reboot.
@@ -29,7 +31,8 @@ Everything below is written for developers and AI agents that set up and drive c
 
 | Path | Content |
 |---|---|
-| `sd/` | Drop-in SD files: `atmosphere/contents/430000000000000B/exefs.nsp` (+ `flags/boot2.flag`) |
+| `sd/` | Drop-in SD files: `atmosphere/contents/430000000000000B/exefs.nsp` (+ `flags/boot2.flag`); the release zip holds the same files + `AGENTS.md` |
+| `AGENTS.md` | Guide for AI agents (setup, rules, loop, recovery) |
 | `src/` | Patch against upstream sys-botbase + [build instructions](src/BUILD.md) |
 | `tools/swkit.py` | The CLI |
 | `tools/nxmux.py` | PC-wide nxlink stdio listener, routes app output per console (started by `swkit run`) |
@@ -42,7 +45,7 @@ Everything below is written for developers and AI agents that set up and drive c
 Build `0.5.0`: `exefs.nsp` SHA-256 `9136D79713D5BCA500AB72D220DEB8D3701723DC0CCB78538DBE052ACCDACAB0`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
-1. Copy `sd/` to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
+1. Copy the release zip's `atmosphere/` (or this repo's `sd/` contents) to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
 2. `swkit --host IP setup` reads the console and prints JSON:
    - `boot`: hardware, running NAND (`mode` sys / emu), hekate autoboot, reboot payload, `power_menu_reboot_function`, emuMMC config;
    - `entries`: every hekate entry with its NAND, kips and `stock` flag;
@@ -66,7 +69,7 @@ Keys: `host`, `port` (6000), `reboot_entry` / `reboot_list` (0/0 = plain reboot)
 - One command on several consoles: `--console a,b[,c]` runs it on each in parallel (one child process per console) and prints one JSON object: `{"ok", "codes": {name: exit}, "results": {name: result}}`; exit = the worst child code. `--out DIR` becomes `DIR/<name>`. Example: `swkit --console oled,erista run app.nro --perf-every 1`.
 - Several agents on one PC: share one state folder (`SWITCH_KIT_STATE`) so they see each other's leases. `run` / `reboot` / `install-sysmodule` take the lease themselves; take one with `swkit lease take --tag RUN` for longer sessions. Exit 3 = another owner drives that console.
 - Per console: at most 3 open connections (a 4th drops the least recently active one); `swkit` uses one short connection per command.
-- App output (`printf` via `nxlinkStdio()`): libnx always sends it to TCP 28771 on the PC, so only one listener per PC can own that port. `swkit run` therefore starts one shared listener, `tools/nxmux.py`, the first time it is needed (later runs and other sessions reuse it). Each run registers its console's IP, and nxmux writes that console's output into that run's `stdio.log`, so one agent session per console works in parallel. `swkit mux` shows status and registrations; `swkit mux stop` ends it (it also exits after 1 h idle). On Windows, allow Python inbound on private networks when the firewall asks; without that no output arrives (`hint` in the run result). `--stdio direct` uses nxlink's own server as before (one run per PC).
+- App output (`printf` via `nxlinkStdio()`) always goes to TCP 28771 on the PC, so one listener per PC must own that port. `swkit run` starts a shared one, `tools/nxmux.py`, on first use. Each run registers its console's IP, and nxmux writes that console's output into the run's `stdio.log`, so runs on several consoles work in parallel. `swkit mux [status|stop]` (it also exits after 1 h idle). Windows: allow Python inbound on private networks, or no output arrives (`hint` in the run result). `--stdio direct` = nxlink's own server (one run per PC).
 
 ### Commands
 ```
