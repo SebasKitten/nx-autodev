@@ -4,3 +4,4 @@ __pycache__/
 *.jsonl
 *.log
 !tests/data/*.jpg
+consoles.json

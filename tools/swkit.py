@@ -7,7 +7,8 @@ object on stdout; progress goes to stderr.
 
 Console selection: --console NAME (consoles.json) or --host / $SWITCH_HOST.
 Run `swkit.py -h` and `swkit.py <command> -h`. Exit codes: 0 ok, 1 error, 2 usage, 3 busy (lease/alert),
-4 timeout, 5 refused (unsafe state), 6/7/8/10 reboot outcomes (see README).
+4 timeout, 5 refused (unsafe state), 6/7/8/10 reboot outcomes, 9 console unreachable, 11 back after a reboot
+but not on HOME (see README).
 """
 from __future__ import annotations
 
@@ -29,10 +30,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jpegdc  # noqa: E402
 
-VERSION = "0.3.0"
+VERSION = "0.3.3"
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
+EXIT_UNREACHABLE, EXIT_NOT_HOME = 9, 11
+_TOKEN = None          # auth token for the console (--token / $SWITCH_TOKEN / consoles.json "token")
+_KIT = {}              # (host, port) -> True (kit sysmodule) / False (stock), decided once per process
 
 
 class SwkitError(RuntimeError):
@@ -93,8 +97,39 @@ class Conn:
         try:
             self.s = socket.create_connection((host, port), timeout=timeout)
         except OSError as e:
-            raise SwkitError(f"cannot connect to {host}:{port}: {e}")
+            raise SwkitError(f"cannot connect to {host}:{port}: {e}", EXIT_UNREACHABLE)
+        try:
+            self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)   # press/release timing: no Nagle batching
+        except OSError:
+            pass
         self.buf = b""
+        if _TOKEN:
+            self.send(f"auth {_TOKEN}")
+            try:
+                ln = self.line(timeout=3)
+            except SwkitError:
+                self.close()
+                raise SwkitError("auth: no reply (stock sysmodule, or wrong port?)", EXIT_REFUSED)
+            if not ln.startswith("OK"):
+                self.close()
+                raise SwkitError(f"auth refused: {ln}", EXIT_REFUSED)
+
+    @property
+    def kit(self) -> bool:
+        """True when the kit sysmodule runs (decided once per console and process: rebootCaps has no reply on stock)."""
+        key = (self.host, self.port)
+        if key not in _KIT:
+            self.send("rebootCaps")
+            try:
+                ln = self.line(timeout=1.5)
+                _need_auth(ln)
+                _KIT[key] = ln.startswith("rebootTo 1")
+            except SwkitError as e:
+                if e.code == EXIT_REFUSED:
+                    raise
+                _KIT[key] = False
+                self.drain(0.1)
+        return _KIT[key]
 
     def close(self):
         try:
@@ -160,6 +195,11 @@ class Conn:
         self.buf = b""
 
 
+def _need_auth(ln: str):
+    if ln.startswith("ERR auth"):
+        raise SwkitError("the console requires a token: pass --token, set SWITCH_TOKEN or \"token\" in consoles.json", EXIT_REFUSED)
+
+
 def caps(conn: Conn) -> dict:
     """Detect build features. rebootCaps is ignored by stock builds (no reply), so a short timeout is used."""
     v = conn.query("getVersion")
@@ -167,12 +207,19 @@ def caps(conn: Conn) -> dict:
     conn.send("rebootCaps")
     try:
         ln = conn.line(timeout=1.5)
+        _need_auth(ln)
         if ln.startswith("rebootTo 1"):
             out["kit"] = True
-            m = re.search(r"uptime=(\d+)", ln)
-            out["uptime"] = int(m.group(1)) if m else None
-    except SwkitError:
+            kv = parse_kv(ln)
+            out["uptime"] = kv.get("uptime") if isinstance(kv.get("uptime"), int) else None
+            out["kit_version"] = kv.get("kit")
+            out["auth"] = kv.get("auth")
+            out["memory"] = kv.get("memory")
+    except SwkitError as e:
+        if e.code == EXIT_REFUSED:
+            raise
         conn.drain(0.1)
+    _KIT[(conn.host, conn.port)] = out["kit"]
     if out["kit"]:
         conn.send("sysinfo")
         try:
@@ -184,7 +231,14 @@ def caps(conn: Conn) -> dict:
 
 
 def title_id(conn) -> str | None:
-    t = conn.query("getTitleID").strip().upper()
+    """Running application id. Kit builds: sysinfo (pminfo only). getTitleID attaches a debugger to the app on every
+    call (svcDebugActiveProcess), which briefly suspends it - only used on stock builds."""
+    if conn.kit:
+        ln = conn.query("sysinfo", timeout=5)
+        t = parse_kv(ln).get("title", "") if ln.startswith("SYSINFO") else ""
+        t = str(t).upper()
+    else:
+        t = conn.query("getTitleID").strip().upper()
     return None if (not t or set(t) == {"0"}) else t
 
 
@@ -203,19 +257,14 @@ _NO_EXT = set()   # extension commands this process found unsupported (stock sys
 
 
 def grab_jpeg(conn: Conn, kit=None) -> bytes:
-    if kit is not False and "pixelPeekBin" not in _NO_EXT:
+    if kit is None:
+        kit = conn.kit
+    if kit:
         conn.send("pixelPeekBin")
-        try:
-            hdr = conn.line(timeout=1.5)
-            if hdr.startswith("JPG "):
-                return conn.exact(int(hdr.split()[1]))
-            if hdr.startswith("ERR"):
-                raise SwkitError(hdr)
-        except SwkitError as e:
-            if "ERR" in str(e):
-                raise
-            _NO_EXT.add("pixelPeekBin")
-            conn.drain(0.2)   # stock build: no reply to pixelPeekBin
+        hdr = conn.line(timeout=10)          # the regular-screenshot fallback can take ~2 s; no guessing from a short timeout
+        if hdr.startswith("JPG "):
+            return conn.exact(int(hdr.split()[1]))
+        raise SwkitError(f"pixelPeekBin: {hdr} (a library applet in front? try `swkit recover`)")
     h = conn.query("pixelPeek", timeout=20)
     if not h or h.startswith("ERR") or len(h) % 2 or not re.fullmatch(r"[0-9A-Fa-f]+", h):
         raise SwkitError("pixelPeek returned no JPEG (a library applet in front? try `swkit recover`)",
@@ -225,26 +274,26 @@ def grab_jpeg(conn: Conn, kit=None) -> bytes:
 
 def grab_grid(conn: Conn, kit=None):
     """(w, h, rgb) 160x90 block colours: sysmodule screenGrid, else PC decode of a pixelPeek JPEG."""
-    if kit is not False and "screenGrid" not in _NO_EXT:
+    if kit is None:
+        kit = conn.kit
+    if kit:
         conn.send("screenGrid")
-        try:
-            hdr = conn.line(timeout=1.5)
-            if hdr.startswith("GRID "):
-                _, w, h = hdr.split()
-                w, h = int(w), int(h)
-                return w, h, conn.exact(w * h * 3)
-            _NO_EXT.add("screenGrid")   # ERR reply (e.g. the step-1 build)
-        except SwkitError:
-            _NO_EXT.add("screenGrid")
-            conn.drain(0.2)
+        hdr = conn.line(timeout=10)
+        if hdr.startswith("GRID "):
+            _, w, h = hdr.split()
+            w, h = int(w), int(h)
+            return w, h, conn.exact(w * h * 3)
+        raise SwkitError(f"screenGrid: {hdr} (a library applet in front? try `swkit recover`)")
     w, h, rgb = jpegdc.decode(grab_jpeg(conn, kit))
     return w, h, rgb
 
 
 def classify(w, h, rgb, tile_count=6) -> dict:
-    """Classify a 160x90 grid. Screens: dark, hbmenu, dialog (dimmed + light box, e.g. NetLoader / close prompt),
-    start ("Press A" lock screen after boot), lock3 ("press the same button three times", unverified), picker
-    (profile selection, unverified), home (+ selected tile index), other (a game / app / unknown)."""
+    """Classify a 160x90 grid. Screens: dark (display off / black), hbmenu, dialog (dimmed + light box, e.g. NetLoader /
+    close prompt), start ("Press A" screen after boot or wake), home (+ selected tile index), lock3 ("press the same
+    button three times", unverified), picker (profile selection, unverified), other (a game / app / settings / unknown).
+    start / home / tile use the sysmodule's theme-independent rules (screenClass), measured with the Basic White and
+    Basic Black themes on HOS 22.5."""
     def px(x, y):
         i = ((min(y, h * 8 - 1) // 8) * w + min(x, w * 8 - 1) // 8) * 3
         return rgb[i], rgb[i + 1], rgb[i + 2]
@@ -253,42 +302,48 @@ def classify(w, h, rgb, tile_count=6) -> dict:
         r, g, b = px(x, y)
         return (r * 77 + g * 150 + b * 29) >> 8
 
-    top, mid, bot = lum(640, 30), lum(640, 360), lum(640, 700)
-    mean4 = (top + lum(40, 360) + lum(1240, 360) + bot) / 4
-    blue = sum(1 for x in (20, 300, 600, 900) if px(x, 712)[2] - px(x, 712)[0] > 50)
+    def spread(pts):
+        v = [lum(x, y) for x, y in pts]
+        return max(v) - min(v), sum(v) // len(v)
+
     res = {"screen": "other", "tile": None}
     if max(rgb) < 20:
-        res["screen"] = "dark"
-        res["detail"] = "black"
-        return res
+        return dict(res, screen="dark", detail="black")
+    top, mid = lum(640, 30), lum(640, 360)
+    blue = sum(1 for x in (20, 300, 600, 900) if px(x, 712)[2] - px(x, 712)[0] > 50)
     if blue >= 3:
-        res["screen"] = "dialog" if 100 <= top <= 175 and mid > 200 else "hbmenu"
-        return res
-    if lum(20, 712) < 120 and lum(100, 650) < 120 and lum(600, 712) > 200 and lum(900, 100) > 200 and lum(1240, 360) > 200:
-        res["screen"] = "start"
-        return res
-    if lum(640, 266) < 80 and lum(558, 346) < 80 and lum(20, 300) > 200 and lum(200, 320) > 200 and lum(640, 100) > 200:
-        res["screen"] = "lock3"
-        return res
-    if mean4 < 80:
-        res["screen"] = "dark"
-        return res
-    if 90 <= top < 195 and mid > 210 and bot > 210:
-        res["screen"] = "picker"
-        return res
-    if 60 <= top <= 175 and mid > 200 and lum(40, 360) < 180:
-        res["screen"] = "dialog"
-        return res
-    if top >= 195 and bot > 180:
+        return dict(res, screen="dialog" if 100 <= top <= 175 and mid > 200 else "hbmenu")
+    ps, pm = spread(((280, 240), (1000, 240), (640, 240), (280, 410), (1000, 410)))
+    if ps <= 4 and abs(pm - top) >= 25:   # uniform centre panel over a dimmed screen (Sleep / power dialog, both themes)
+        return dict(res, screen="dialog")
+    ls, lm = spread(((16, 40), (16, 300), (16, 600), (368, 300), (368, 40)))
+    rs, rm = spread(((500, 150), (1100, 200), (500, 500), (1100, 520), (640, 250)))
+    if ls <= 6 and rs <= 6 and rm - lm >= 15 and abs(lum(820, 340) - rm) >= 80:
+        return dict(res, screen="start")
+    bg = lum(640, 30)
+    topdev = max(abs(lum(x, y) - bg) for x, y in ((400, 30), (640, 110), (800, 30)))
+    icons = sum(1 for i in range(9) if abs(lum(280 + 90 * i, 544) - bg) >= 10)
+    gaps = sum(1 for i in range(8) if abs(lum(325 + 90 * i, 544) - bg) <= 6)
+    if topdev <= 8 and icons >= 6 and gaps >= 5:
         res["screen"] = "home"
         for i in range(tile_count):
             x = 235 + 270 * i
             if x >= 1280:
                 break
             r, g, b = px(x, 186)
-            if g - r > 30 and b - r > 30 and g > 150:
+            if g - r >= 30 and b - r >= 30 and g >= 120:
                 res["tile"] = i
                 break
+        return res
+    if lum(640, 266) < 80 and lum(558, 346) < 80 and lum(20, 300) > 200 and lum(200, 320) > 200 and lum(640, 100) > 200:
+        return dict(res, screen="lock3")
+    bot = lum(640, 700)
+    if 90 <= top < 195 and mid > 210 and bot > 210:
+        return dict(res, screen="picker")
+    if 60 <= top <= 175 and mid > 200 and lum(40, 360) < 180:
+        return dict(res, screen="dialog")
+    if (top + lum(40, 360) + lum(1240, 360) + bot) / 4 < 30:
+        return dict(res, screen="dark")
     return res
 
 
@@ -356,20 +411,71 @@ def read_lease(cfg):
         return None
 
 
-def take_lease(cfg, tag="swkit", minutes=30, force=False):
-    cur = read_lease(cfg)
-    me = owner()
-    if cur and cur["active"] and cur["owner"] != me and not force:
-        raise SwkitError(f"console leased by {cur['owner']} (tag {cur.get('tag')}, until {cur['expires']})",
-                         EXIT_BUSY, lease=cur)
+class _LeaseMutex:
+    """Short critical section around lease read-modify-write (mkdir is atomic on every OS); stale after 10 s."""
+    def __init__(self, cfg):
+        self.d = lease_path(cfg).with_suffix(".mtx")
+
+    def __enter__(self):
+        self.d.parent.mkdir(parents=True, exist_ok=True)
+        t0 = time.monotonic()
+        while True:
+            try:
+                self.d.mkdir()
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self.d.stat().st_mtime > 10:
+                        self.d.rmdir()
+                        continue
+                except OSError:
+                    pass
+                if time.monotonic() - t0 > 5:
+                    raise SwkitError("lease file busy", EXIT_BUSY)
+                time.sleep(0.05)
+
+    def __exit__(self, *_):
+        try:
+            self.d.rmdir()
+        except OSError:
+            pass
+
+
+def _write_lease(cfg, d):
     p = lease_path(cfg)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    now = datetime.now(timezone.utc)
-    d = {"owner": me, "tag": tag, "acquired": now.isoformat(), "expires": (now + timedelta(minutes=minutes)).isoformat()}
     tmp = p.with_suffix(".tmp%d" % os.getpid())
     tmp.write_text(json.dumps(d), encoding="utf-8")
     os.replace(tmp, p)
-    return d
+
+
+def take_lease(cfg, tag="swkit", minutes=30, force=False):
+    """Take the lease atomically. Returns the caller's own previous active lease (or None) so that a command that
+    takes a short lease can put a longer manual one back afterwards (end_lease)."""
+    me = owner()
+    with _LeaseMutex(cfg):
+        cur = read_lease(cfg)
+        if cur and cur["active"] and cur["owner"] != me and not force:
+            raise SwkitError(f"console leased by {cur['owner']} (tag {cur.get('tag')}, until {cur['expires']})",
+                             EXIT_BUSY, lease=cur)
+        prev = cur if (cur and cur["active"] and cur["owner"] == me) else None
+        now = datetime.now(timezone.utc)
+        exp = now + timedelta(minutes=minutes)
+        if prev and datetime.fromisoformat(prev["expires"]) > exp:
+            exp = datetime.fromisoformat(prev["expires"])
+        _write_lease(cfg, {"owner": me, "tag": tag, "acquired": now.isoformat(), "expires": exp.isoformat()})
+    return prev
+
+
+def end_lease(cfg, prev):
+    """Undo take_lease: restore the caller's previous lease, else release."""
+    try:
+        if prev:
+            with _LeaseMutex(cfg):
+                _write_lease(cfg, {k: prev[k] for k in ("owner", "tag", "acquired", "expires") if k in prev})
+        else:
+            release_lease(cfg)
+    except SwkitError:
+        pass
 
 
 def release_lease(cfg, force=False):
@@ -450,6 +556,14 @@ def reboot_cmd(cfg, entry, lst, dry=False, nounlock=False, kipmatch="", hw="", p
     out = []
     try:
         s.settimeout(2.0)
+        if _TOKEN:   # raw socket (the reply stream is read line by line below): authenticate like Conn does
+            s.sendall(f"auth {_TOKEN}\r\n".encode("ascii"))
+            try:
+                r = s.recv(256).decode("ascii", "replace")
+            except socket.timeout:
+                r = ""
+            if not r.startswith("OK"):
+                raise SwkitError(f"auth refused: {r.strip() or 'no reply'}", EXIT_REFUSED)
         s.sendall(b"getVersion\r\n\r\n")
         try:
             s.recv(256)
@@ -529,7 +643,7 @@ def to_home(cfg, tile=0, any_home=False, unlock_armed=True, timeout=240, frames_
     """After a reboot: get to HOME. A only on 'start' frames, A x3 once on 'lock3', R+A on 'picker', HOME to wake 'dark'."""
     t0 = time.monotonic()
     st = {"screen": "none", "tile": None}
-    start_seen = None
+    start_seen = home_wrong = None
     n_a = n_home = n_picker = 0
     lock_done = False
     last_a = last_home = 0.0
@@ -552,8 +666,13 @@ def to_home(cfg, tile=0, any_home=False, unlock_armed=True, timeout=240, frames_
                 scr = st["screen"]
                 if scr == "home" and (any_home or st["tile"] == tile):
                     return True, st, hist
-                if scr == "home":
-                    return False, dict(st, reason=f"HOME but tile {st['tile']} selected, wanted {tile} (no blind D-pad)"), hist
+                if scr == "home":   # the tile highlight fades in for ~1-2 s after HOME appears: re-check before failing
+                    home_wrong = home_wrong or time.monotonic()
+                    if time.monotonic() - home_wrong >= 6:
+                        return False, dict(st, reason=f"HOME but tile {st['tile']} selected, wanted {tile} (no blind D-pad)"), hist
+                    time.sleep(1)
+                    continue
+                home_wrong = None
                 if not script_presses:
                     pass
                 elif scr == "start":
@@ -680,15 +799,20 @@ def cmd_hash(cfg, args):
 
 
 def cmd_wait(cfg, args):
+    if not (args.screen or args.hash or args.change):
+        raise SwkitError("wait needs --screen, --hash or --change", EXIT_USAGE)
     t0 = time.monotonic()
     first = None
     last = None
+    ok_polls = errors = 0
+    last_err = None
     while time.monotonic() - t0 < args.timeout:
         try:
             with Conn(cfg["host"], cfg["port"], timeout=10) as c:
                 w, h, rgb = grab_grid(c)
             st = classify(w, h, rgb)
             hsh = dhash(w, h, rgb)
+            ok_polls += 1
             last = dict(st, hash=hsh)
             first = first or hsh
             if args.screen and st["screen"] == args.screen and (args.tile is None or st["tile"] == args.tile):
@@ -697,10 +821,13 @@ def cmd_wait(cfg, args):
                 return {"ok": True, "matched": "hash", **last, "s": round(time.monotonic() - t0, 1)}
             if args.change and hamming(hsh, first) > args.max_dist:
                 return {"ok": True, "matched": "change", **last, "s": round(time.monotonic() - t0, 1)}
-        except SwkitError:
-            pass
+        except SwkitError as e:
+            errors += 1
+            last_err = str(e)
         time.sleep(args.interval)
-    raise SwkitError("wait timeout", EXIT_TIMEOUT, last=last)
+    if not ok_polls:
+        raise SwkitError(f"console unreachable during wait ({last_err})", EXIT_UNREACHABLE, errors=errors)
+    raise SwkitError("wait timeout", EXIT_TIMEOUT, last=last, errors=errors)
 
 
 def cmd_press(cfg, args):
@@ -745,7 +872,7 @@ def cmd_touch(cfg, args):
 
 def cmd_ls(cfg, args):
     with Conn(cfg["host"], cfg["port"]) as c:
-        c.send(f"fileList {sd_path(args.path)}" if args.path else "fileList")
+        c.send((f"fileList {sd_path(args.path)}" + (" force" if args.force else "")) if args.path else "fileList")
         entries = []
         while True:
             ln = c.line(timeout=10)
@@ -758,8 +885,8 @@ def cmd_ls(cfg, args):
     return {"ok": True, "path": args.path, "entries": entries}
 
 
-def remote_get(c, path) -> bytes:
-    c.send(f"fileGet {sd_path(path)}")
+def remote_get(c, path, force=False) -> bytes:
+    c.send(f"fileGet {sd_path(path)}" + (" force" if force else ""))
     hdr = c.line(timeout=10)
     if not hdr.startswith("FILE "):
         raise SwkitError(hdr or "fileGet not supported")
@@ -768,7 +895,7 @@ def remote_get(c, path) -> bytes:
 
 def cmd_get(cfg, args):
     with Conn(cfg["host"], cfg["port"], timeout=20) as c:
-        data = remote_get(c, args.remote)
+        data = remote_get(c, args.remote, args.force)
     p = Path(args.local)
     if p.is_dir():
         p = p / Path(args.remote).name
@@ -968,7 +1095,8 @@ def cmd_crashes(cfg, args):
 
 def cmd_lease(cfg, args):
     if args.action == "take":
-        return {"ok": True, "lease": take_lease(cfg, args.tag, args.minutes, args.force)}
+        take_lease(cfg, args.tag, args.minutes, args.force)
+        return {"ok": True, "lease": read_lease(cfg)}
     if args.action == "release":
         return {"ok": True, "released": release_lease(cfg, args.force)}
     cur = read_lease(cfg)
@@ -990,7 +1118,7 @@ def cmd_reboot(cfg, args):
     lst = args.list if args.list is not None else cfg.get("reboot_list", 0)
     kip = args.kipmatch or cfg.get("kipmatch", "")
     hw = args.hw or cfg.get("hw", "")
-    take_lease(cfg, "reboot", 20, getattr(args, "ignore_lease", False))
+    prev = take_lease(cfg, "reboot", 20, getattr(args, "ignore_lease", False))
     try:
         with Conn(cfg["host"], cfg["port"]) as c:
             cp = caps(c)
@@ -1011,14 +1139,11 @@ def cmd_reboot(cfg, args):
         out.update(home=ok, screen=st, history=hist, frames=frames)
         if not ok:
             out["alert"] = write_alert(cfg, f"after reboot: {st.get('reason', st)}", frames)
-            raise SwkitError("console back but not on HOME", 7, **out)
+            raise SwkitError("console back but not on HOME", EXIT_NOT_HOME, **{k: v for k, v in out.items() if k not in ("ok", "code")})
         alert_path(cfg).unlink(missing_ok=True)
         return out
     finally:
-        try:
-            release_lease(cfg)
-        except SwkitError:
-            pass
+        end_lease(cfg, prev)
 
 
 def cmd_recover(cfg, args):
@@ -1114,7 +1239,7 @@ def cmd_run(cfg, args):
     if not nro.is_file():
         raise SwkitError(f"{nro} not found", EXIT_USAGE)
     nx = find_nxlink()
-    take_lease(cfg, f"run {nro.name}", max(30, int(args.timeout / 60) + 10), getattr(args, "ignore_lease", False))
+    prev = take_lease(cfg, f"run {nro.name}", max(30, int(args.timeout / 60) + 10), getattr(args, "ignore_lease", False))
     run_dir = Path(args.out or (state_dir() / "runs" / f"{nro.stem}-{datetime.now():%Y%m%d-%H%M%S}"))
     run_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -1153,14 +1278,16 @@ def cmd_run(cfg, args):
                 except subprocess.TimeoutExpired:
                     p.kill()
         text = logf.read_text(encoding="utf-8", errors="replace")
-        return {"ok": not timed_out or args.timeout_ok, "timed_out": timed_out, "exit": p.returncode, "s": round(time.monotonic() - t0, 1),
-                "log": str(logf.resolve()), "log_tail": text.splitlines()[-15:], "shots": shots,
-                "stdio_bind_failed": "Only one usage" in text or "Address already in use" in text}
+        res = {"timed_out": timed_out, "exit": p.returncode, "s": round(time.monotonic() - t0, 1),
+               "log": str(logf.resolve()), "log_tail": text.splitlines()[-15:], "shots": shots,
+               "stdio_bind_failed": "Only one usage" in text or "Address already in use" in text}
+        if timed_out and not args.timeout_ok:
+            raise SwkitError(f"run timeout after {args.timeout} s", EXIT_TIMEOUT, **res)
+        if not timed_out and p.returncode != 0:
+            raise SwkitError(f"nxlink failed (exit {p.returncode}); see log_tail", EXIT_ERR, **res)
+        return {"ok": True, **res}
     finally:
-        try:
-            release_lease(cfg)
-        except SwkitError:
-            pass
+        end_lease(cfg, prev)
 
 
 def cmd_close(cfg, args):
@@ -1183,7 +1310,7 @@ def cmd_install(cfg, args):
     if data[:4] != b"PFS0" or len(data) < 0x1000:   # a wrong file here = no sysmodule (and no remote access) after the reboot
         raise SwkitError("not an ExeFS PFS0 image (expected the built .nsp / exefs.nsp)", EXIT_USAGE)
     remote = f"atmosphere/contents/{SYSBOTBASE_TID}/exefs.nsp"
-    take_lease(cfg, "install", 20, getattr(args, "ignore_lease", False))
+    prev = take_lease(cfg, "install", 20, getattr(args, "ignore_lease", False))
     try:
         with Conn(cfg["host"], cfg["port"], timeout=30) as c:
             cp = caps(c)
@@ -1196,10 +1323,7 @@ def cmd_install(cfg, args):
         out = {"ok": True, "remote": remote, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest().upper(),
                "note": "takes effect after a reboot"}
     finally:
-        try:
-            release_lease(cfg)
-        except SwkitError:
-            pass
+        end_lease(cfg, prev)
     if args.reboot:
         out["reboot"] = cmd_reboot(cfg, argparse.Namespace(**{**vars(args), "dry": False}))
     return out
@@ -1233,6 +1357,7 @@ def build_parser():
     ap.add_argument("--console", help="console name from consoles.json ($SWITCH_CONSOLE)")
     ap.add_argument("--host", help="console IP/hostname ($SWITCH_HOST)")
     ap.add_argument("--port", type=int)
+    ap.add_argument("--token", help="auth token if the console has config/switch-autodev-kit/token ($SWITCH_TOKEN, consoles.json \"token\")")
     ap.add_argument("--ignore-lease", action="store_true", help="act even if another owner holds the lease (ask first!)")
     ap.add_argument("--ignore-alert", action="store_true", help="act even if an ALERT file exists")
     ap.add_argument("--version", action="version", version=VERSION)
@@ -1272,9 +1397,11 @@ def build_parser():
     p.add_argument("coords", type=int, nargs="+")
     p = sp.add_parser("ls", help="list an SD directory (relative to sdmc:/)")
     p.add_argument("path", nargs="?", default="")
+    p.add_argument("--force", action="store_true", help="allow Nintendo/, emummc/, backup/, config/switch-autodev-kit/")
     p = sp.add_parser("get", help="download an SD file")
     p.add_argument("remote")
     p.add_argument("local")
+    p.add_argument("--force", action="store_true", help="allow Nintendo/, emummc/, backup/, config/switch-autodev-kit/")
     p = sp.add_parser("put", help="upload a file to the SD card (atomic rename)")
     p.add_argument("local")
     p.add_argument("remote", help="destination path; ending in / keeps the file name")
@@ -1351,6 +1478,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         cfg = resolve_console(args)
+        global _TOKEN
+        _TOKEN = args.token or os.environ.get("SWITCH_TOKEN") or cfg.get("token") or None
         out = COMMANDS[args.cmd](cfg, args)
         out.setdefault("cmd", args.cmd)
         out.setdefault("console", cfg["name"])

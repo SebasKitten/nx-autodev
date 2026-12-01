@@ -12,11 +12,11 @@ index 8f907d9..1b65a6e 100644
  
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..80addb5
+index 0000000..65436b0
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,406 @@
-+// autodev_ext.h - switch-autodev-kit commands (0.3.2). Included by main.c after g_cap_buf / CAP_SIZE.
+@@ -0,0 +1,612 @@
++// autodev_ext.h - switch-autodev-kit commands (0.3.3). Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
 +//
@@ -38,10 +38,20 @@ index 0000000..80addb5
 +//                                   via <path>.bak). A malformed size or an incomplete payload closes the connection.
 +//   fileHash <path> [<path> ...] -> "<sha256 hex|-> <size|-1> <path>" per path, then "END <n> us=<t>"
 +//   fileDel <path> [force]       -> "OK" | "ERR ..."   (files only)
-+//   Writes / deletes under atmosphere/, bootloader/, Nintendo/ or emummc/ need the trailing "force".
++//   Writes / deletes under atmosphere/, bootloader/, Nintendo/, emummc/, config/switch-autodev-kit/ and of payload.bin,
++//   boot.dat, boot.ini, exosphere.ini, hbmenu.nro need "force"; reads / listings of Nintendo/, emummc/, backup/ and
++//   config/switch-autodev-kit/ too (fileGet <path> force, fileList <dir> force).
++// 0.3.3:
++//   screenClass                  -> "CLASS black|start|home|dialog|other tile=<n|-1>" (theme-independent, light + dark)
++//   auth <token>                 -> "OK" (required first when sdmc:/config/switch-autodev-kit/token exists)
++//   rebootCaps                   -> also reports kit=<version> auth=0|1 memory=0|1
++//   Memory peek/poke/pointer/freeze commands answer "ERR memory commands disabled" unless
++//   sdmc:/config/switch-autodev-kit/allow_memory exists. Max 3 clients (a 4th connection drops the least recently active one),
++//   idle clients are dropped after 10 min, a client that held buttons releases them when it disconnects.
 +#ifndef AUTODEV_EXT_H
 +#define AUTODEV_EXT_H
 +#include <switch.h>
++#include <stdarg.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
@@ -113,11 +123,24 @@ index 0000000..80addb5
 +    snprintf(out, sz, "sdmc:/%s", rel);
 +    return 1;
 +}
-+static int ax_protected(const char* rel) {
-+    static const char* const pfx[] = { "atmosphere/", "bootloader/", "nintendo/", "emummc/", "atmosphere", "bootloader", "Nintendo", "emummc" };
-+    for (unsigned i = 0; i < 4; i++) if (!strncasecmp(rel, pfx[i], strlen(pfx[i]))) return 1;
-+    for (unsigned i = 4; i < 8; i++) if (!strcasecmp(rel, pfx[i])) return 1;
++static int ax_match(const char* rel, const char* const* list, unsigned n) {   // folder prefixes end in '/', others match exactly
++    for (unsigned i = 0; i < n; i++) {
++        size_t k = strlen(list[i]);
++        if (list[i][k - 1] == '/') { if (!strncasecmp(rel, list[i], k) || (strlen(rel) == k - 1 && !strncasecmp(rel, list[i], k - 1))) return 1; }
++        else if (!strcasecmp(rel, list[i])) return 1;
++    }
 +    return 0;
++}
++// writes / deletes need "force": boot chain, system folders, and the kit's own config (token)
++static int ax_protected(const char* rel) {
++    static const char* const p[] = { "atmosphere/", "bootloader/", "nintendo/", "emummc/", "config/switch-autodev-kit/",
++                                     "payload.bin", "boot.dat", "boot.ini", "exosphere.ini", "hbmenu.nro" };
++    return ax_match(rel, p, sizeof p / sizeof p[0]);
++}
++// reads / listings need "force": console-unique data (NAND/key backups, save data, emuMMC) and the auth token
++static int ax_read_protected(const char* rel) {
++    static const char* const p[] = { "nintendo/", "emummc/", "backup/", "config/switch-autodev-kit/" };
++    return ax_match(rel, p, sizeof p / sizeof p[0]);
 +}
 +static int ax_has_force(int argc, char** argv, int from) { for (int i = from; i < argc; i++) if (!strcmp(argv[i], "force")) return 1; return 0; }
 +
@@ -227,9 +250,183 @@ index 0000000..80addb5
 +    return 0;
 +}
 +
++// ---- theme-independent screen classes on the 160x90 grid (0.3.3). Rules measured on HOS 22.5 with the Basic White
++// and Basic Black themes (Erista, 2026-12-01). The PC classifier (tools/swkit.py classify) uses the same rules.
++enum { AXS_BLACK = 0, AXS_START = 1, AXS_HOME = 2, AXS_OTHER = 3, AXS_DIALOG = 4 };
++static const char* const ax_cls_name[] = { "black", "start", "home", "other", "dialog" };
++static int ax_lum(int x, int y) {
++    int gx = x / 8, gy = y / 8; if (gx >= ax_gw) gx = ax_gw - 1; if (gy >= ax_gh) gy = ax_gh - 1;
++    const u8* p = ax_grid + ((size_t)gy * ax_gw + gx) * 3;
++    return (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8;
++}
++static int ax_spread(const short (*pts)[2], int n, int* mean) {
++    int lo = 255, hi = 0, s = 0;
++    for (int i = 0; i < n; i++) { int v = ax_lum(pts[i][0], pts[i][1]); s += v; if (v < lo) lo = v; if (v > hi) hi = v; }
++    *mean = s / n; return hi - lo;
++}
++static int ax_classify(int* tile) {
++    *tile = -1;
++    if (ax_gw != AX_GW || ax_gh != AX_GH) return AXS_OTHER;
++    int mx = 0; for (int i = 0; i < AX_GW * AX_GH * 3; i++) if (ax_grid[i] > mx) mx = ax_grid[i];
++    if (mx < 20) return AXS_BLACK;   // display off / asleep
++    // Dialog (Sleep / power prompt, both themes): uniform centre panel standing out from the dimmed top band. Checked
++    // first: the dimmed HOME behind it still passes the HOME test.
++    static const short D[5][2] = { {280, 240}, {1000, 240}, {640, 240}, {280, 410}, {1000, 410} };
++    int dm; if (ax_spread(D, 5, &dm) <= 4 && abs(dm - ax_lum(640, 30)) >= 25) return AXS_DIALOG;
++    // Start ("Press A" after boot / wake): uniform news column on the left, uniform darker-or-lighter panel on the right,
++    // house icon in the middle of the panel. HOME (no column) and dimmed dialogs (non-uniform) fail it.
++    static const short L[5][2] = { {16, 40}, {16, 300}, {16, 600}, {368, 300}, {368, 40} };
++    static const short R[5][2] = { {500, 150}, {1100, 200}, {500, 500}, {1100, 520}, {640, 250} };
++    int lm, rm;
++    if (ax_spread(L, 5, &lm) <= 6 && ax_spread(R, 5, &rm) <= 6 && rm - lm >= 15 && abs(ax_lum(820, 340) - rm) >= 80) return AXS_START;
++    // HOME: uniform top band and the round icon row (9 circles at y=544, 90 px apart) standing out from the background.
++    int bg = ax_lum(640, 30), top = 0, ic = 0, gp = 0;
++    static const short T[3][2] = { {400, 30}, {640, 110}, {800, 30} };
++    for (int i = 0; i < 3; i++) { int d = abs(ax_lum(T[i][0], T[i][1]) - bg); if (d > top) top = d; }
++    for (int i = 0; i < 9; i++) if (abs(ax_lum(280 + 90 * i, 544) - bg) >= 10) ic++;
++    for (int i = 0; i < 8; i++) if (abs(ax_lum(325 + 90 * i, 544) - bg) <= 6) gp++;
++    if (top <= 8 && ic >= 6 && gp >= 5) {
++        for (int i = 0; i < 6 && 235 + 270 * i < 1280; i++) {   // selected tile: cyan (light) / blue-grey (dark) outline above the tile
++            const u8* p = ax_grid + ((size_t)(186 / 8) * ax_gw + (235 + 270 * i) / 8) * 3;
++            if (p[1] - p[0] >= 30 && p[2] - p[0] >= 30 && p[1] >= 120) { *tile = i; break; }
++        }
++        return AXS_HOME;
++    }
++    return AXS_OTHER;
++}
++
++// ---- unlock_once as a state machine (0.3.3). Flag sdmc:/config/switch-autodev-kit/unlock_once is written by rebootTo
++// before a reboot; absent = nothing happens. One step at most every 2 s from the main loop, so commands keep working
++// during the unlock (0.3.2 blocked for up to ~290 s). Presses: HOME on a black frame (wakes the display, at most every
++// 8 s), A ONLY on a positively classified Start frame. Stops on HOME, an application, 3 non-Start frames after an A,
++// the press cap or 200 s after qlaunch. 0.3.2 classified by JPEG size, which matched dialogs too (the Sleep dialog is 81 KB).
++#define UNLOCK_FLAG "/config/switch-autodev-kit/unlock_once"
++#define UNLOCK_LOG  "/config/switch-autodev-kit/unlock_once.log"
++static struct { int active, stage, pressed, maxp, other, last; u64 t0, tq, step, wake; } ax_un;
++static u64 ax_ms(u64 t0) { return armTicksToNs(armGetSystemTick() - t0) / 1000000ull; }
++static void ax_unlock_log(const char* fmt, ...) {
++    FsFileSystem* fs = ax_fs(); if (!fs) return;
++    char buf[160]; va_list ap; va_start(ap, fmt);
++    int n = vsnprintf(buf, sizeof buf - 1, fmt, ap); va_end(ap);
++    if (n <= 0) return; if (n > (int)sizeof buf - 2) n = sizeof buf - 2; buf[n++] = '\n';
++    fsFsCreateFile(fs, UNLOCK_LOG, 0, 0);
++    FsFile f; if (R_FAILED(fsFsOpenFile(fs, UNLOCK_LOG, FsOpenMode_Write | FsOpenMode_Append, &f))) return;
++    s64 sz = 0; fsFileGetSize(&f, &sz); fsFileWrite(&f, sz, buf, n, FsWriteOption_Flush); fsFileClose(&f);
++}
++static void ax_unlock_begin(void) {
++    FsFileSystem* fs = ax_fs(); FsDirEntryType type;
++    if (!fs || R_FAILED(fsFsGetEntryType(fs, UNLOCK_FLAG, &type)) || type != FsDirEntryType_File) return;
++    int maxp = 6; char txt[48]; memset(txt, 0, sizeof txt); FsFile f; u64 got = 0;
++    if (R_SUCCEEDED(fsFsOpenFile(fs, UNLOCK_FLAG, FsOpenMode_Read, &f))) { fsFileRead(&f, 0, txt, sizeof txt - 1, FsReadOption_None, &got); fsFileClose(&f); }
++    const char* m = strstr(txt, "max="); if (m) { int v = atoi(m + 4); if (v >= 1 && v <= 20) maxp = v; }
++    Result drc = fsFsDeleteFile(fs, UNLOCK_FLAG);   // first: a crash must never repeat this on every boot
++    memset(&ax_un, 0, sizeof ax_un);
++    ax_un.active = 1; ax_un.maxp = maxp; ax_un.last = -1; ax_un.t0 = armGetSystemTick();
++    ax_unlock_log("unlock_once: flag found, delete rc=0x%x, max A presses %d (0.3.3 grid classifier)", (unsigned)drc, maxp);
++}
++static void ax_unlock_end(const char* why) {
++    ax_unlock_log("unlock_once: %s; done after %llu ms, %d A presses", why, (unsigned long long)ax_ms(ax_un.t0), ax_un.pressed);
++    ax_un.active = 0;
++}
++static void ax_unlock_step(void) {
++    if (!ax_un.active) return;
++    u64 now = ax_ms(ax_un.t0);
++    if (ax_un.step && now - ax_un.step < (ax_un.stage ? 2000 : 500)) return;
++    ax_un.step = now ? now : 1;
++    if (!ax_un.stage) {
++        u64 qpid = 0;
++        if (R_SUCCEEDED(pmdmntGetProcessId(&qpid, 0x0100000000001000ULL)) && qpid) { ax_un.stage = 1; ax_un.tq = now; ax_unlock_log("unlock_once: qlaunch after %llu ms", (unsigned long long)now); }
++        else if (now > 90000) ax_unlock_end("qlaunch not seen after 90 s, no presses");
++        return;
++    }
++    if (now - ax_un.tq > 200000) { ax_unlock_end("200 s cap"); return; }
++    u64 apid = 0;
++    if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&apid)) && apid) { ax_unlock_end("an application is running"); return; }
++    int tile, cls = ax_grab() ? AXS_BLACK : ax_classify(&tile);   // capture failure is treated like a dark display (wake only)
++    if (cls != ax_un.last) { ax_unlock_log("unlock_once: t=%llu ms class %s (jpeg %llu B)", (unsigned long long)now, ax_cls_name[cls], (unsigned long long)ax_jpeg); ax_un.last = cls; }
++    if (cls == AXS_HOME) { ax_unlock_end("HOME reached"); return; }
++    if (cls == AXS_BLACK) {
++        if (!ax_un.wake || now - ax_un.wake >= 8000) { click((HidNpadButton)HiddbgNpadButton_Home); ax_un.wake = now; ax_unlock_log("unlock_once: HOME click (wake) at %llu ms", (unsigned long long)now); }
++        return;
++    }
++    if (cls == AXS_START) {
++        ax_un.other = 0;
++        if (ax_un.pressed >= ax_un.maxp) { ax_unlock_end("A press cap reached on the Start screen"); return; }
++        click(HidNpadButton_A); ax_un.pressed++;
++        ax_unlock_log("unlock_once: press A %d/%d at %llu ms", ax_un.pressed, ax_un.maxp, (unsigned long long)now);
++        return;
++    }
++    if (ax_un.pressed && ++ax_un.other >= 3) ax_unlock_end("past the Start screen (not HOME)");
++}
++
++// ---- clients (0.3.3): activity table for the client cap / idle reaping, auth state, input ownership
++#define AX_MAXCLI 3   // measured: the bsd config (sb_efficiency = 1) allows 4 client sockets; keep one free for accept()
++#define AX_IDLE_MS (10ull * 60 * 1000)
++typedef struct { int fd; u8 authed; u64 last; } AxCli;
++static AxCli ax_cli[AX_MAXCLI + 1];
++static int g_input_fd = -1, g_click_fd = -1;   // client that holds buttons / sticks; client waiting for clickSeq's "done"
++static char ax_token[65]; static int ax_token_len, ax_mem_allowed;
++static AxCli* ax_cli_get(int fd) { for (int i = 0; i <= AX_MAXCLI; i++) if (ax_cli[i].fd == fd && fd > 0) return &ax_cli[i]; return NULL; }
++static void ax_cli_add(int fd) { for (int i = 0; i <= AX_MAXCLI; i++) if (ax_cli[i].fd <= 0) { ax_cli[i] = (AxCli){ fd, 0, armGetSystemTick() }; return; } }
++static void ax_cli_touch(int fd) { AxCli* c = ax_cli_get(fd); if (c) c->last = armGetSystemTick(); }
++static int ax_cli_count(void) { int n = 0; for (int i = 0; i <= AX_MAXCLI; i++) if (ax_cli[i].fd > 0) n++; return n; }
++static int ax_cli_oldest(int except) { int fd = -1; u64 t = ~0ull; for (int i = 0; i <= AX_MAXCLI; i++) if (ax_cli[i].fd > 0 && ax_cli[i].fd != except && ax_cli[i].last < t) { t = ax_cli[i].last; fd = ax_cli[i].fd; } return fd; }
++static void ax_release_inputs(void) {   // a client that held buttons went away: never leave a button held
++    if (!bControllerIsInitialised) return;
++    controllerState.buttons = 0;
++    controllerState.analog_stick_l.x = controllerState.analog_stick_l.y = 0;
++    controllerState.analog_stick_r.x = controllerState.analog_stick_r.y = 0;
++    hiddbgSetHdlsState(controllerHandle, &controllerState);
++}
++static void ax_cli_gone(int fd) {
++    AxCli* c = ax_cli_get(fd); if (c) c->fd = 0;
++    if (fd == g_input_fd) { g_input_fd = -1; ax_release_inputs(); }
++    if (fd == g_click_fd) g_click_fd = -1;
++}
++// Optional shared secret: sdmc:/config/switch-autodev-kit/token (first line, <= 64 chars). Present = every client must send
++// "auth <token>" first. Memory peek/poke/pointer/freeze commands need sdmc:/config/switch-autodev-kit/allow_memory
++// (also creates the freeze thread; without it that 32 KB stack stays on the heap).
++static void ax_security_init(void) {
++    FsFileSystem* fs = ax_fs(); if (!fs) return;
++    FsFile f; u64 got = 0; char buf[80]; memset(buf, 0, sizeof buf);
++    if (R_SUCCEEDED(fsFsOpenFile(fs, "/config/switch-autodev-kit/token", FsOpenMode_Read, &f))) {
++        fsFileRead(&f, 0, buf, sizeof buf - 1, FsReadOption_None, &got); fsFileClose(&f);
++        int n = 0; while (n < 64 && buf[n] > ' ' && buf[n] < 127) n++;
++        if (n >= 8) { memcpy(ax_token, buf, n); ax_token[n] = 0; ax_token_len = n; }   // shorter tokens are ignored
++    }
++    FsDirEntryType t;
++    ax_mem_allowed = R_SUCCEEDED(fsFsGetEntryType(fs, "/config/switch-autodev-kit/allow_memory", &t)) && t == FsDirEntryType_File;
++}
++static int ax_is_mem_cmd(const char* c) {
++    return !strncmp(c, "peek", 4) || !strncmp(c, "poke", 4) || !strncmp(c, "pointer", 7) || !strncmp(c, "freeze", 6) || !strcmp(c, "unFreeze");
++}
++// returns 1 when the command was answered here (refused or auth handled)
++static int ax_gate(int argc, char** argv) {
++    AxCli* c = ax_cli_get(g_client_fd);
++    if (!strcmp(argv[0], "auth")) {
++        if (!ax_token_len) { printf("OK no token\n"); if (c) c->authed = 1; return 1; }
++        int ok = argc == 2 && strlen(argv[1]) == (size_t)ax_token_len; u8 d = 0;
++        for (int i = 0; i < ax_token_len; i++) d |= (u8)((ok ? argv[1][i] : 0) ^ ax_token[i]);   // constant time
++        if (ok && !d) { if (c) c->authed = 1; printf("OK\n"); }
++        else { printf("ERR auth (connection closed)\n"); g_drop_client = 1; }
++        return 1;
++    }
++    if (ax_token_len && !(c && c->authed) && strcmp(argv[0], "getVersion")) { printf("ERR auth required\n"); return 1; }
++    if (!ax_mem_allowed && ax_is_mem_cmd(argv[0])) { printf("ERR memory commands disabled (create config/switch-autodev-kit/allow_memory)\n"); return 1; }
++    if (!strcmp(argv[0], "press") || !strcmp(argv[0], "setStick")) g_input_fd = g_client_fd;
++    if (!strcmp(argv[0], "clickSeq")) g_click_fd = g_client_fd;
++    return 0;
++}
++
 +static int ax_cmd(int argc, char** argv)
 +{
 +    const char* c = argv[0];
++    if (!strcmp(c, "screenClass")) {   // -> "CLASS black|start|home|dialog|other tile=<n|-1>" (theme-independent, see ax_classify)
++        if (ax_grab()) { printf("ERR screenClass rc=%d\n", ax_rc); return 1; }
++        int tile, cls = ax_classify(&tile);
++        printf("CLASS %s tile=%d\n", ax_cls_name[cls], tile);
++        return 1;
++    }
 +    if (!strcmp(c, "pixelPeekBin")) {
 +        if (!g_cap_buf) { printf("ERR no capture buffer\n"); return 1; }
 +        Result rc = 0; u64 n = ax_capture(&rc);
@@ -318,6 +515,7 @@ index 0000000..80addb5
 +        char p[FS_MAX_PATH]; const char* rel = argc > 1 ? argv[1] : "";
 +        if (!ax_sd()) { printf("ERR sd mount\n"); return 1; }
 +        if (rel[0]) { if (!ax_path(rel, p, sizeof p)) { printf("ERR bad path\n"); return 1; } } else snprintf(p, sizeof p, "sdmc:/");
++        if (rel[0] && ax_read_protected(rel) && !ax_has_force(argc, argv, 2)) { printf("ERR protected path (add force)\n"); return 1; }
 +        DIR* d = opendir(p);
 +        if (!d) { printf("ERR cannot open %s\n", rel); return 1; }
 +        struct dirent* e; int n = 0;
@@ -336,19 +534,27 @@ index 0000000..80addb5
 +    if (!strcmp(c, "fileGet")) {
 +        char p[FS_MAX_PATH];
 +        if (argc < 2 || !ax_path(argv[1], p, sizeof p)) { printf("ERR bad path\n"); return 1; }
-+        if (!ax_sd() || !g_cap_buf) { printf("ERR sd mount\n"); return 1; }
-+        FILE* f = fopen(p, "rb");
-+        if (!f) { printf("ERR cannot open\n"); return 1; }
-+        fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-+        if (n < 0) { fclose(f); printf("ERR size\n"); return 1; }
-+        printf("FILE %ld\n", n);
-+        long left = n;
-+        while (left > 0) {
-+            size_t k = fread(g_cap_buf, 1, left > (long)CAP_SIZE ? CAP_SIZE : (size_t)left, f);
-+            if (!k) { memset(g_cap_buf, 0, CAP_SIZE); k = left > (long)CAP_SIZE ? CAP_SIZE : (size_t)left; }   // keep the framing even on a read error
-+            fwrite(g_cap_buf, 1, k, stdout); left -= (long)k;
++        if (ax_read_protected(argv[1]) && !ax_has_force(argc, argv, 2)) { printf("ERR protected path (add force)\n"); return 1; }
++        FsFileSystem* fs = ax_fs();
++        if (!fs || !g_cap_buf) { printf("ERR sd mount\n"); return 1; }
++        char fsp[FS_MAX_PATH]; ax_fspath(p, fsp);
++        FsFile f; s64 n = 0;
++        if (R_FAILED(fsFsOpenFile(fs, fsp, FsOpenMode_Read, &f))) { printf("ERR cannot open\n"); return 1; }
++        if (R_FAILED(fsFileGetSize(&f, &n)) || n < 0) { fsFileClose(&f); printf("ERR size\n"); return 1; }
++        printf("FILE %lld\n", (long long)n);
++        fflush(stdout);
++        // 0.3.3: data goes straight to the socket. A read error or a stalled client (SO_SNDTIMEO) aborts and closes the
++        // connection, so the client sees a short transfer instead of zero-filled data reported as success.
++        s64 off = 0;
++        while (off < n) {
++            u64 got = 0, want = (u64)(n - off) > CAP_SIZE ? CAP_SIZE : (u64)(n - off);
++            if (R_FAILED(fsFileRead(&f, off, g_cap_buf, want, FsReadOption_None, &got)) || !got) { g_drop_client = 1; break; }
++            u64 sent = 0;
++            while (sent < got) { ssize_t r = send(g_client_fd, g_cap_buf + sent, (size_t)(got - sent), 0); if (r <= 0) break; sent += (u64)r; }
++            if (sent < got) { g_drop_client = 1; break; }
++            off += (s64)got;
 +        }
-+        fclose(f);
++        fsFileClose(&f);
 +        return 1;
 +    }
 +    if (!strcmp(c, "filePut")) {
@@ -389,7 +595,7 @@ index 0000000..80addb5
 +        u64 t0 = armGetSystemTick();
 +        for (int a = 1; a < argc; a++) {
 +            char p[FS_MAX_PATH], fsp[FS_MAX_PATH]; FsFile f; s64 sz = -1; int ok = 0; u8 h[32];
-+            if (ax_path(argv[a], p, sizeof p)) {
++            if (!ax_read_protected(argv[a]) && ax_path(argv[a], p, sizeof p)) {
 +                ax_fspath(p, fsp);
 +                if (R_SUCCEEDED(fsFsOpenFile(fs, fsp, FsOpenMode_Read, &f))) {
 +                    if (R_SUCCEEDED(fsFileGetSize(&f, &sz))) {
@@ -618,7 +824,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..9b1cadd 100644
+index 92e6283..fcc657f 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -629,12 +835,14 @@ index 92e6283..9b1cadd 100644
  #include <sys/errno.h>
  #include <arpa/inet.h>
  #include <unistd.h>
-@@ -12,12 +13,15 @@
+@@ -12,12 +13,17 @@
  #include "args.h"
  #include "util.h"
  #include "freeze.h"
 +#include "reboot_core.h"
  #include <poll.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
 +#include <stdarg.h>
  
  #define TITLE_ID 0x430000000000000B
@@ -647,7 +855,7 @@ index 92e6283..9b1cadd 100644
  
  typedef enum {
      Active = 0,
-@@ -94,7 +98,9 @@ void __appInit(void)
+@@ -94,7 +100,9 @@ void __appInit(void)
      rc = pminfoInitialize();
      if (R_FAILED(rc))
          fatalThrow(rc);
@@ -658,7 +866,7 @@ index 92e6283..9b1cadd 100644
      if (R_FAILED(rc))
          fatalThrow(rc);
      rc = capsscInitialize();
-@@ -114,7 +120,7 @@ void __appExit(void)
+@@ -114,7 +122,7 @@ void __appExit(void)
      viExit();
  }
  
@@ -667,106 +875,11 @@ index 92e6283..9b1cadd 100644
  u64 freezeRate = 3;
  bool debugResultCodes = false;
  
-@@ -149,11 +155,142 @@ void makeClickSeq(char* seq)
+@@ -149,11 +157,49 @@ void makeClickSeq(char* seq)
      mutexUnlock(&clickMutex);
  }
  
-+// ---- unlock_once (lowmem addition): one-shot boot unlock of the HOME "Press A" lock screen --------------------------------------
-+// Flag file sdmc:/config/switch-autodev-kit/unlock_once (written by rebootTo right before a reboot). Absent = no behaviour change.
-+// Present: delete it FIRST (a crash can never loop it), wait (<= 90 s) until qlaunch (HOME menu, program 0100000000001000) is running, settle
-+// 1.5 s, then press A through the existing hiddbg virtual controller (click()) every 1 s, at most `max` times (flag file text "max=N", default 3,
-+// hard cap 20). No cheap "past the lock screen" signal exists for an AppletType_None sysmodule, so the stop conditions are: an application
-+// process appeared (an extra A on HOME launches the selected tile), or the cap. Log: sdmc:/config/switch-autodev-kit/unlock_once.log (append).
-+// Runs inline on the main thread before the command loop (no extra thread, no allocation beyond the existing virtual-controller work buffer).
-+#define UNLOCK_FLAG "/config/switch-autodev-kit/unlock_once"
-+#define UNLOCK_LOG  "/config/switch-autodev-kit/unlock_once.log"
-+static void unlock_log(FsFileSystem* fs, const char* fmt, ...)
-+{
-+    char buf[160];
-+    va_list ap; va_start(ap, fmt);
-+    int n = vsnprintf(buf, sizeof buf - 1, fmt, ap);
-+    va_end(ap);
-+    if (n <= 0) return;
-+    if (n > (int)sizeof buf - 2) n = sizeof buf - 2;
-+    buf[n++] = '\n';
-+    fsFsCreateFile(fs, UNLOCK_LOG, 0, 0);
-+    FsFile f;
-+    if (R_FAILED(fsFsOpenFile(fs, UNLOCK_LOG, FsOpenMode_Write | FsOpenMode_Append, &f))) return;
-+    s64 sz = 0;
-+    fsFileGetSize(&f, &sz);
-+    fsFileWrite(&f, sz, buf, n, FsWriteOption_Flush);
-+    fsFileClose(&f);
-+}
-+static void unlock_once(void)
-+{
-+    FsFileSystem fs;
-+    if (R_FAILED(fsInitialize())) return;
-+    if (R_FAILED(fsOpenSdCardFileSystem(&fs))) { fsExit(); return; }
-+    FsDirEntryType type;
-+    if (R_FAILED(fsFsGetEntryType(&fs, UNLOCK_FLAG, &type)) || type != FsDirEntryType_File) goto done;
-+
-+    int maxp = 3;
-+    {
-+        FsFile f; char txt[48]; u64 got = 0; memset(txt, 0, sizeof txt);
-+        if (R_SUCCEEDED(fsFsOpenFile(&fs, UNLOCK_FLAG, FsOpenMode_Read, &f))) {
-+            fsFileRead(&f, 0, txt, sizeof txt - 1, FsReadOption_None, &got);
-+            fsFileClose(&f);
-+            const char* m = strstr(txt, "max=");
-+            if (m) { int v = atoi(m + 4); if (v >= 1 && v <= 20) maxp = v; }
-+        }
-+    }
-+    Result drc = fsFsDeleteFile(&fs, UNLOCK_FLAG);   // before the first press: a crash must not repeat this on every boot
-+    unlock_log(&fs, "unlock_once: flag found, delete rc=0x%x, max presses %d", (unsigned)drc, maxp);
-+
-+    u64 qpid = 0, t0 = armGetSystemTick();
-+    int waited = 0;
-+    while (waited < 180) {   // 180 x 0.5 s
-+        if (R_SUCCEEDED(pmdmntGetProcessId(&qpid, 0x0100000000001000ULL)) && qpid) break;
-+        svcSleepThread(500000000ull); waited++;
-+    }
-+    if (!qpid) { unlock_log(&fs, "unlock_once: qlaunch not seen after 90 s, no presses"); goto done; }
-+    unlock_log(&fs, "unlock_once: qlaunch pid %llu after %d ms", (unsigned long long)qpid, waited * 500);
-+    // Measured on a Mariko: qlaunch exists long before its lock screen is drawn (Start screen visible ~65 s later) and the lock screen's display is OFF until
-+    // woken: blind presses right after qlaunch were all swallowed (13 of them). So: look at the screen. capsscCaptureForDebug returns a JPEG of the display; its SIZE
-+    // classifies it without decoding (measured on device): black display = exactly 22161 B, "Press A to Start" screen 80-91 KB, HOME menu >= 128 KB.
-+    //   dark (< 30000)  -> virtual HOME click (wakes the display; harmless anywhere), at most every 8 s
-+    //   start (70000..100000) -> virtual A (unlocks), at most `maxp` presses (>= 6), 2 s apart
-+    //   home (>= 112000)  -> unlocked: stop. In between = transitional, no press.
-+    // Never presses while an application runs. A on an unlocked HOME would launch the selected tile, hence A only on a Start-sized frame and stop at the first HOME-sized one.
-+    // Caps: 200 s (100 x 2 s) after qlaunch, so it never stops on time alone before the lock screen can have appeared.
-+    {
-+        if (maxp < 6) maxp = 6;
-+        const u64 JB = CAP_SIZE;
-+        u8* jb = g_cap_buf ? (u8*)g_cap_buf : (u8*)malloc(JB);   int jb_own = g_cap_buf ? 0 : 1;
-+        int pressed = 0, lastcls = -1; unsigned long long lastHomeMs = 0;
-+        if (!jb) unlock_log(&fs, "unlock_once: no memory for the capture buffer, blind HOME + A fallback");
-+        for (int i = 0; i < 100; i++) {
-+            u64 apid = 0;
-+            if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&apid)) && apid) { unlock_log(&fs, "unlock_once: application pid %llu running, stop", (unsigned long long)apid); break; }
-+            unsigned long long nowMs = armTicksToNs(armGetSystemTick() - t0) / 1000000ull;
-+            u64 sz = 0; int cls = 5;   // 0 dark, 1 start, 2 home, 3 transitional, 5 capture failed
-+            if (jb) {
-+                Result crc = capsscCaptureForDebug(jb, JB, &sz);
-+                if (R_FAILED(crc) || !sz) { u64 s2 = 0; Result r2 = capsscCaptureJpegScreenShot(&s2, jb, JB, ViLayerStack_Screenshot, 2000000000ll); if (R_SUCCEEDED(r2) && s2) { crc = 0; sz = s2; } }   // same fallback as pixelPeek; a frame that cannot be captured stays class "none" = no A press
-+                if (R_FAILED(crc)) { cls = 5; if (lastcls != 5) unlock_log(&fs, "unlock_once: capture failed rc=0x%x", (unsigned)crc); }
-+                else cls = sz < 30000 ? 0 : (sz >= 70000 && sz <= 100000) ? 1 : sz >= 112000 ? 2 : 3;
-+            }
-+            if (cls != lastcls) { unlock_log(&fs, "unlock_once: t=%llu ms frame %llu B class %s", nowMs, (unsigned long long)sz, cls == 0 ? "dark" : cls == 1 ? "start" : cls == 2 ? "HOME" : cls == 3 ? "transitional" : "none"); lastcls = cls; }
-+            if (cls == 2) { unlock_log(&fs, "unlock_once: HOME reached, stop"); break; }
-+            if (cls == 0 || cls == 5) {
-+                if (!jb || nowMs - lastHomeMs >= 8000 || lastHomeMs == 0) { click((HidNpadButton)HiddbgNpadButton_Home); lastHomeMs = nowMs ? nowMs : 1; unlock_log(&fs, "unlock_once: HOME click (wake) at %llu ms", nowMs); }
-+            } else if (cls == 1 && pressed < maxp) {
-+                click(HidNpadButton_A); pressed++;
-+                unlock_log(&fs, "unlock_once: press A %d/%d at %llu ms", pressed, maxp, nowMs);
-+            }
-+            svcSleepThread(2000000000ull);
-+        }
-+        if (jb_own) free(jb);
-+    }
-+    unlock_log(&fs, "unlock_once: done (%llu ms since flag)", (unsigned long long)(armTicksToNs(armGetSystemTick() - t0) / 1000000ull));done:
-+    fsFsClose(&fs);
-+    fsExit();
-+}
++// unlock_once moved to autodev_ext.h (0.3.3: non-blocking state machine with a theme-independent screen classifier)
 +
 +static unsigned px_calls, px_fail_malloc, px_fail_rc, px_fallback_ok, px_fallback_fail; static u32 px_last_rc, px_last_rc2; static u64 px_last_size, px_last_out;   // pixelPeek diagnostics (pixelDiag)
 +#include <malloc.h>
@@ -775,6 +888,8 @@ index 92e6283..9b1cadd 100644
  {
      if (argc == 0)
          return 0;
++    if (ax_gate(argc, argv))   // 0.3.3: optional auth token, memory-command gate, input ownership
++        return 0;
 +    if (ax_cmd(argc, argv))   // switch-autodev-kit commands (screen grid, binary capture, sysinfo, SD files)
 +        return 0;
  
@@ -783,7 +898,7 @@ index 92e6283..9b1cadd 100644
 +    //   rebootTo <entry> <list> [dry] [nounlock] [payload] [kipmatch=<s>] [hw=erista|mariko]   (Erista: plain spsmShutdown reboot when hekate autoboots that entry; payload = old bpc:ams route)
 +    if (!strcmp(argv[0], "rebootCaps"))
 +    {
-+        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%llu\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()));   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
++        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%llu kit=0.3.3 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
 +        return 0;
 +    }
 +    if (!strcmp(argv[0], "rebootTo"))
@@ -810,7 +925,7 @@ index 92e6283..9b1cadd 100644
  
      //peek <address in hex or dec> <amount of bytes in hex or dec>
      if (!strcmp(argv[0], "peek"))
-@@ -562,27 +699,60 @@ int argmain(int argc, char** argv)
+@@ -562,27 +608,60 @@ int argmain(int argc, char** argv)
          printf("%d\n", isRunning);
      }
  
@@ -887,46 +1002,89 @@ index 92e6283..9b1cadd 100644
      if (!strcmp(argv[0], "getVersion")) {
          printf("%s\n", VERSION_S);
      }
-@@ -999,6 +1169,7 @@ int main()
+@@ -978,6 +1057,24 @@ void del_from_pfds(struct pollfd pfds[], int i, int* fd_count)
+     (*fd_count)--;
+ }
+ 
++// 0.3.3: one place that closes a client (shutdown first: stdout may still hold a dup of the socket)
++static void drop_client(struct pollfd* pfds, int i, int* fdc)
++{
++    int fd = pfds[i].fd;
++    shutdown(fd, SHUT_RDWR); close(fd);
++    ax_cli_gone(fd);
++    del_from_pfds(pfds, i, fdc);
++}
++static void drop_client_abort(struct pollfd* pfds, int i, int* fdc)   // 0.3.3: cap / idle drop: RST frees the bsd socket at once (a graceful close keeps it busy and resets the next connects in a burst)
++{
++    struct linger lg = { 1, 0 };
++    setsockopt(pfds[i].fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);
++    int fd = pfds[i].fd; close(fd);
++    ax_cli_gone(fd);
++    del_from_pfds(pfds, i, fdc);
++}
++static int pfd_index(struct pollfd* pfds, int fdc, int fd) { for (int j = 1; j < fdc; j++) if (pfds[j].fd == fd) return j; return -1; }
++
+ int main()
+ {
+     char* linebuf = malloc(sizeof(char) * MAX_LINE_LENGTH);
+@@ -999,9 +1096,11 @@ int main()
  
      initFreezes();
  
+-    // freeze thread
 +    g_cap_buf = (char*)malloc(CAP_SIZE);   // first big allocation of the process: the largest contiguous block is still intact
-     // freeze thread
++    ax_security_init();   // 0.3.3: auth token + allow_memory flag (SD)
++    // freeze thread (0.3.3: only when memory commands are allowed; saves its 32 KB stack otherwise)
      mutexInit(&freezeMutex);
-     rc = threadCreate(&freezeThread, sub_freeze, (void*)&freeze_thr_state, NULL, THREAD_SIZE, 0x2C, -2);
-@@ -1025,12 +1196,20 @@ int main()
+-    rc = threadCreate(&freezeThread, sub_freeze, (void*)&freeze_thr_state, NULL, THREAD_SIZE, 0x2C, -2);
++    rc = ax_mem_allowed ? threadCreate(&freezeThread, sub_freeze, (void*)&freeze_thr_state, NULL, THREAD_SIZE, 0x2C, -2) : -1;
+     if (R_SUCCEEDED(rc))
+         rc = threadStart(&freezeThread);
+ 
+@@ -1025,12 +1124,20 @@ int main()
  
      flashLed();
  
-+    unlock_once();   // lowmem: no-op unless sdmc:/config/switch-autodev-kit/unlock_once exists
++    ax_unlock_begin();   // no-op unless sdmc:/config/switch-autodev-kit/unlock_once exists; steps run from the loop below
++    u64 last_reap = armGetSystemTick();
 +
      while (true)
      {
-         poll(pfds, fd_count, -1);
+-        poll(pfds, fd_count, -1);
++        poll(pfds, fd_count, ax_un.active ? 250 : 30000);   // 0.3.3: timeout drives the unlock steps and idle reaping
          mutexLock(&freezeMutex);
          for (int i = 0; i < fd_count; i++)
          {
 +            if (pfds[i].fd != listenfd && (pfds[i].revents & (POLLHUP | POLLERR | POLLNVAL)) && !(pfds[i].revents & POLLIN))
 +            {   // 0.3.2: hung-up / errored client without data: drop it (only POLLIN was handled before)
-+                shutdown(pfds[i].fd, SHUT_RDWR); close(pfds[i].fd);
-+                del_from_pfds(pfds, i, &fd_count);
++                drop_client(pfds, i, &fd_count);
 +                continue;
 +            }
              if (pfds[i].revents & POLLIN)
              {
                  if (pfds[i].fd == listenfd)
-@@ -1038,6 +1217,9 @@ int main()
+@@ -1038,7 +1145,20 @@ int main()
                      newfd = accept(listenfd, (struct sockaddr*)&client, (socklen_t*)&c);
                      if (newfd != -1)
                      {
 +                        // lowmem: one stalled / half-open client must not block every other client (the loop reads command bytes with recv and used to wait forever)
 +                        { struct timeval rv, sv; rv.tv_sec = 5; rv.tv_usec = 0; sv.tv_sec = 20; sv.tv_usec = 0;   /* recv 5 s; send 20 s (a 500 KB hex screenshot reply over Wi-Fi takes seconds) */
 +                          setsockopt(newfd, SOL_SOCKET, SO_RCVTIMEO, &rv, sizeof rv); setsockopt(newfd, SOL_SOCKET, SO_SNDTIMEO, &sv, sizeof sv); }
++                        { int one = 1; setsockopt(newfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one); }   // 0.3.3: small replies leave at once
                          add_to_pfds(&pfds, newfd, &fd_count, &fd_size);
++                        ax_cli_add(newfd);
++                        if (ax_cli_count() > AX_MAXCLI) {   // 0.3.3: client cap; the least recently active client makes room
++                            int j = pfd_index(pfds, fd_count, ax_cli_oldest(newfd));
++                            if (j > 0) drop_client_abort(pfds, j, &fd_count);
++                        }
++                    }
++                    else if (ax_cli_count() > 0) {   // 0.3.3: out of sockets: make room instead of resetting the listener
++                        int j = pfd_index(pfds, fd_count, ax_cli_oldest(-1));
++                        if (j > 0) drop_client_abort(pfds, j, &fd_count);
                      }
                      else {
-@@ -1054,9 +1236,10 @@ int main()
+                         svcSleepThread(1e+9L);
+@@ -1054,11 +1174,10 @@ int main()
                      bool readEnd = false;
                      int readBytesSoFar = 0;
                      while (!readEnd) {
@@ -934,15 +1092,18 @@ index 92e6283..9b1cadd 100644
 +                        int len = readBytesSoFar < MAX_LINE_LENGTH - 1 ? recv(pfds[i].fd, &linebuf[readBytesSoFar], 1, 0) : -1;   // 0.3.2: overlong line -> drop client (was a heap overflow)
                          if (len <= 0)
                          {
-+                            shutdown(pfds[i].fd, SHUT_RDWR);   // stdout may still hold a dup of this socket
-                             close(pfds[i].fd);
-                             del_from_pfds(pfds, i, &fd_count);
+-                            close(pfds[i].fd);
+-                            del_from_pfds(pfds, i, &fd_count);
++                            drop_client(pfds, i, &fd_count);
                              readEnd = true;
-@@ -1071,11 +1254,19 @@ int main()
+                         }
+                         else
+@@ -1071,11 +1190,19 @@ int main()
                                  fflush(stdout);
                                  dup2(pfds[i].fd, STDOUT_FILENO);
  
 +                                g_client_fd = pfds[i].fd;   // autodev: filePut reads its payload from the client socket
++                                ax_cli_touch(g_client_fd);
                                  parseArgs(linebuf, &argmain);
 +                                fflush(stdout);   // autodev: reply now, not when the next line arrives
  
@@ -952,12 +1113,32 @@ index 92e6283..9b1cadd 100644
 +                                if (g_drop_client) {   // 0.3.2: framing error (e.g. filePut payload not fully consumed): never parse payload bytes as commands
 +                                    g_drop_client = 0;
 +                                    fflush(stdout);
-+                                    shutdown(pfds[i].fd, SHUT_RDWR); close(pfds[i].fd);
-+                                    del_from_pfds(pfds, i, &fd_count);
++                                    drop_client(pfds, i, &fd_count);
 +                                }
                              }
                          }
                      }
+@@ -1086,6 +1213,11 @@ int main()
+         if (fr_count == 0)
+             freeze_thr_state = Idle;
+         mutexUnlock(&freezeMutex);
++        ax_unlock_step();   // 0.3.3: at most one capture + press every 2 s while the boot unlock is active
++        if (armTicksToNs(armGetSystemTick() - last_reap) > 30000000000ull) {   // 0.3.3: drop clients idle for 10 min
++            last_reap = armGetSystemTick();
++            for (int j = fd_count - 1; j >= 1; j--) { AxCli* cl = ax_cli_get(pfds[j].fd); if (cl && armTicksToNs(armGetSystemTick() - cl->last) / 1000000ull > AX_IDLE_MS) drop_client_abort(pfds, j, &fd_count); }
++        }
+         svcSleepThread(mainLoopSleepTime * 1e+6L);
+     }
+ 
+@@ -1249,7 +1381,7 @@ void sub_click(void* arg)
+             clickSequence(currentClick, &clickToken);
+             free(currentClick); currentClick = NULL;
+             mutexUnlock(&clickMutex);
+-            printf("done\n");
++            if (g_click_fd >= 0) send(g_click_fd, "done\n", 5, 0);   // 0.3.3: to the client that sent clickSeq (printf went to whichever client stdout pointed at)
+         }
+ 
+         clickToken = 0;
 diff --git a/sys-botbase/source/reboot_core.h b/sys-botbase/source/reboot_core.h
 new file mode 100644
 index 0000000..10944bf

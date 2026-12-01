@@ -3,14 +3,14 @@
 Read this before sending anything to a console. Setup, architecture and the dev loop: [docs/AUTOMATION_GUIDE.md](docs/AUTOMATION_GUIDE.md). Commands and protocol: [README.md](README.md).
 
 ## Basics
-- One CLI: `python tools/swkit.py [--console NAME | --host IP] <command>`. Every call prints ONE JSON object; check `ok` and the exit code (0 ok, 1 error, 2 usage, 3 busy, 4 timeout, 5 refused, reboot codes in README).
-- Never hardcode addresses in scripts or commits: use `consoles.json` names or `SWITCH_HOST`.
+- One CLI: `python tools/swkit.py [--console NAME | --host IP] <command>`. Every call prints ONE JSON object; check `ok` and the exit code (0 ok, 1 error, 2 usage, 3 busy, 4 timeout, 5 refused, 9 unreachable, 11 not on HOME after a reboot; reboot codes in README).
+- Never hardcode addresses or tokens in scripts or commits: use `consoles.json` names (git-ignored), `SWITCH_HOST`, `SWITCH_TOKEN`. Exit 5 with "requires a token" = the console has one; ask the user for it.
 - `swkit info` first. `"kit": true` = this sysmodule (fast grid, files, reboot). `false` = stock sys-botbase: input, screenshots and screen recognition still work (slower), no files / reboot / sysinfo.
 
 ## Loop: observe -> act -> verify
 1. `swkit info` — console reachable? `alert` false? `lease` free or yours?
 2. `swkit lease take --tag <run>` for anything longer than a single command.
-3. `swkit screen` — decide from the class (`home`+`tile`, `hbmenu`, `dialog`, `start`, `lock3`, `picker`, `dark`, `other`) and, when unsure, from `swkit shot x.jpg` (look at the image).
+3. `swkit screen` — decide from the class (`home`+`tile`, `hbmenu`, `dialog`, `start`, `lock3`, `picker`, `dark`, `other`; HOME / start / dialog work in both Basic White and Basic Black) and, when unsure, from `swkit shot x.jpg` (look at the image).
 4. Act with one input (`press`, `stick`, `touch`).
 5. Verify with `swkit wait --change` / `--screen X` or a new `screen` / `shot`. `"ok": true` on an input only means sys-botbase processed it.
 6. `swkit lease release` when done.
@@ -21,9 +21,9 @@ Read this before sending anything to a console. Setup, architecture and the dev 
 - Close titles with `swkit close` (it verifies the close dialog), never HOME -> X -> A blind.
 - Respect leases: exit 3 means someone else drives the console. Never `--ignore-lease` / `lease take --force` without the user's OK.
 - An ALERT file (exit 3, `alert: true`) means a recovery failed: stop and ask a human. Don't clear it yourself unless the user says so.
-- No memory peek/poke; don't add it. No writes to `atmosphere/`, `bootloader/`, `Nintendo/`, `emummc/` (`--force`) except a sysmodule update the user asked for.
+- No memory peek/poke (disabled unless the user created `config/switch-autodev-kit/allow_memory`); don't enable it. No `--force` writes (system folders, boot files, `config/switch-autodev-kit/`) except a sysmodule update or setting the user asked for; no `--force` reads of `Nintendo/`, `emummc/`, `backup/` unless asked.
 - Reboot only after `swkit reboot ... --dry` showed the right entry and `GUARD ok`.
-- Don't poll faster than needed (a screen check costs ~50-150 ms); don't retry a failing command in a loop. After two failures change approach or report.
+- Don't poll faster than needed (a screen check costs ~50-150 ms); don't retry a failing command in a loop. Keep at most 3 connections per console (the sysmodule drops the least recently active one) and close a connection when it reads EOF. After two failures change approach or report.
 - Keep evidence: `swkit run` writes a run folder (stdio log, screenshots); keep it with the run's tag.
 
 ## Launch your homebrew
@@ -40,7 +40,7 @@ It refuses (exit 5) unless the console is on hbmenu, or on HOME with the configu
 - Screenshot fails but `info` works -> `swkit recover`.
 - Crash dialog ("The software was closed...") seen in a frame -> `swkit press A`.
 - Stuck, or many R+A launches since boot (launch failures start around 80-180 on HOS 22.x) -> `swkit reboot`.
-- `swkit reboot` exit 7 / console unreachable -> stop and ask a human.
+- `swkit reboot` exit 6 / 7 / 11, or exit 9 that persists -> stop and ask a human.
 
 ## Offline
 Test scripts against `python tools/mock_botbase.py --port 16000 [--stock] [--jpeg frame.jpg]` with `--host 127.0.0.1 --port 16000`.
