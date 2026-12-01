@@ -17,11 +17,11 @@ Read this before sending anything to a console. Setup, architecture and the dev 
 
 ## Hard rules
 - **Never press A on HOME without a fresh frame showing the selected tile.** A on HOME launches it. No blind D-pad navigation on HOME.
-- A only on `start` frames, dialogs you have seen, or inside your own app. Profile picker -> `press A --with-held R --hold 2000`.
+- Unlock the start screen with ZR (any button works; ZR is harmless on HOME and in dialogs). A only on dialogs you have seen or inside your own app. Profile picker -> `press A --with-held R --hold 2000`.
 - Close titles with `swkit close` (it verifies the close dialog), never HOME -> X -> A blind.
 - Respect leases: exit 3 means someone else drives the console. Never `--ignore-lease` / `lease take --force` without the user's OK.
 - An ALERT file (exit 3, `alert: true`) means a recovery failed: stop and ask a human. Don't clear it yourself unless the user says so.
-- No memory peek/poke (disabled unless the user created `config/switch-autodev-kit/allow_memory`); don't enable it. No `--force` writes (system folders, boot files, `config/switch-autodev-kit/`) except a sysmodule update or setting the user asked for; no `--force` reads of `Nintendo/`, `emummc/`, `backup/` unless asked.
+- No memory peek/poke (disabled unless the user created `config/nx-autodev/allow_memory`); don't enable it. No `--force` writes (system folders, boot files, `config/nx-autodev/`) except a sysmodule update or setting the user asked for; no `--force` reads of `Nintendo/`, `emummc/`, `backup/` unless asked.
 - Reboot only after `swkit reboot ... --dry` showed the right entry and `GUARD ok`.
 - Don't poll faster than needed (a screen check costs ~50-150 ms); don't retry a failing command in a loop. Keep at most 3 connections per console (the sysmodule drops the least recently active one) and close a connection when it reads EOF. After two failures change approach or report.
 - Keep evidence: `swkit run` writes a run folder (stdio log, screenshots); keep it with the run's tag.

@@ -1,10 +1,12 @@
-# switch-autodev-kit
+# nx-autodev
 
 Remote control of a Nintendo Switch running custom firmware, for homebrew / game development on real hardware by scripts and AI agents: input, screenshots, screen recognition, app launch, SD file transfer, remote reboot and health checks over Wi-Fi.
 
 - **Sysmodule**: a fork of [olliz0r/sys-botbase](https://github.com/olliz0r/sys-botbase) v2.5 that stays stable on HOS 22.x, answers in ~10 ms, recognises screens on the console, transfers files and reboots remotely.
 - **`swkit`**: one Python CLI (standard library only, Windows / Linux / macOS) with JSON output, input safety, console leases and verified reboots. Works with stock sys-botbase too (fewer features).
 - **Agent docs**: [AGENTS.md](AGENTS.md) (rules) and [docs/AUTOMATION_GUIDE.md](docs/AUTOMATION_GUIDE.md) (setup and dev loop).
+
+> Called **switch-autodev-kit** before 0.4.0 (repository, SD folder `config/switch-autodev-kit/`, PC state folder). Updating from 0.3.x migrates by itself; see [CHANGELOG](CHANGELOG.md).
 
 > Experimental. Use only on consoles you own. Remote reboot writes hekate's RTC reboot reason (Mariko); always try `--dry` first.
 
@@ -35,7 +37,7 @@ Requirements: Atmosphère, hekate (for remote reboot), console and PC on the sam
 
 Later updates can be installed remotely: `swkit install-sysmodule sd/atmosphere/contents/430000000000000B/exefs.nsp --reboot`.
 
-Build `0.3.3`: `exefs.nsp` SHA-256 `984C4F69CA802EF2482C888D245A53132DE03130CE1B37D72EA328AA9D554B8D`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2) with the Basic White and Basic Black themes; earlier builds also on Mariko/OLED.
+Build `0.4.0`: `exefs.nsp` SHA-256 `6352B36A912D111A18AA7E760B55F55026B8C4534A03E2424C6536E62F94DED8`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2) with the Basic White and Basic Black themes; earlier builds also on Mariko/OLED.
 
 ## swkit at a glance
 
@@ -112,11 +114,11 @@ Limits measured on HOS 22.5 (`sb_efficiency = 1`): the socket pool holds about 6
 
 ## Security
 
-Without a token the service is open to the LAN. 0.3.3 adds, all on the SD card in `sdmc:/config/switch-autodev-kit/`:
-- **`token`** (first line, 8–64 printable characters): every client must send `auth <token>` first; everything except `getVersion` answers `ERR auth required` until then, and a wrong token closes the connection. `swkit` sends it from `--token`, `$SWITCH_TOKEN` or the console's `"token"` in `consoles.json`. Read at boot: `swkit put token.txt config/switch-autodev-kit/token --force`, then reboot. The token travels in plain text: it keeps other LAN users and stray scripts out, it is not encryption.
+Without a token the service is open to the LAN. Since 0.3.3, all on the SD card in `sdmc:/config/nx-autodev/` (before 0.4.0: `config/switch-autodev-kit/`; 0.4.0 moves `token` and `allow_memory` from there at boot and still accepts an unlock flag written there by an older build):
+- **`token`** (first line, 8–64 printable characters): every client must send `auth <token>` first; everything except `getVersion` answers `ERR auth required` until then, and a wrong token closes the connection. `swkit` sends it from `--token`, `$SWITCH_TOKEN` or the console's `"token"` in `consoles.json`. Read at boot: `swkit put token.txt config/nx-autodev/token --force`, then reboot. The token travels in plain text: it keeps other LAN users and stray scripts out, it is not encryption.
 - **`allow_memory`** (empty file): enables upstream's `peek*` / `poke*` / `pointer*` / `freeze*` commands (and their freeze thread). Without it they answer `ERR memory commands disabled`.
-- **Write-protected** (`filePut` / `fileDel` need `force`): `atmosphere/`, `bootloader/`, `Nintendo/`, `emummc/`, `config/switch-autodev-kit/`, `payload.bin`, `boot.dat`, `boot.ini`, `exosphere.ini`, `hbmenu.nro`.
-- **Read-protected** (`fileList` / `fileGet` need `force`, `fileHash` answers `-`): `Nintendo/`, `emummc/`, `backup/`, `config/switch-autodev-kit/`.
+- **Write-protected** (`filePut` / `fileDel` need `force`): `atmosphere/`, `bootloader/`, `Nintendo/`, `emummc/`, `config/nx-autodev/`, `payload.bin`, `boot.dat`, `boot.ini`, `exosphere.ini`, `hbmenu.nro`.
+- **Read-protected** (`fileList` / `fileGet` need `force`, `fileHash` answers `-`): `Nintendo/`, `emummc/`, `backup/`, `config/nx-autodev/`.
 
 Use it on a trusted network either way; there is no TLS.
 
@@ -128,9 +130,9 @@ Use it on a trusted network either way; there is no TLS.
 - **Mariko**: writes hekate's RTC reboot reason (entry ≤ 15), verifies it, reboots. Entry required.
 - **Kip guard**: on Mariko the entry must have a `kip1=` line containing `kipmatch` (default `hoc`), so it does not come back without your overclock kip. A Mariko entry without any `kip1=` line is refused by this build.
 - Confirmed only when the command's connection dies **and** the uptime afterwards is lower than the time since the command.
-- **Auto-unlock**: before rebooting, the sysmodule writes `sdmc:/config/switch-autodev-kit/unlock_once`. On the next boot it waits for qlaunch, then every 2 s classifies the screen from its layout (`screenClass`, same rules for Basic White and Basic Black): black (asleep after boot) → a HOME click to wake, at most every 8 s; start ("Press A") → A (`rebootTo` allows 3); HOME → done. It also stops when an application starts, after 3 unknown frames following an A, or after 200 s, and logs every class change to `unlock_once.log`. Dialogs (e.g. the Sleep prompt) are never pressed: 0.3.2 classified by JPEG size and could confirm Sleep Mode. Assumes the HOME lock ("press the same button three times") is **off**; `swkit reboot` handles that screen once with A×3.
-- Typical log: `class black` → HOME click → `class start` → A → `class home`, 12–16 s after qlaunch.
-- `swkit reboot` then drives to HOME (A only on `start` frames, R+A on the profile picker, HOME to wake a dark screen), keeps every frame, and writes an ALERT file if HOME with the launch tile is not reached. `--no-script-presses` leaves everything to the sysmodule.
+- **Auto-unlock**: before rebooting, the sysmodule writes `sdmc:/config/nx-autodev/unlock_once`. On the next boot it waits for qlaunch, then every 2 s classifies the screen from its layout (`screenClass`, same rules for Basic White and Basic Black): black (asleep after boot) → a HOME click to wake, at most every 8 s; start ("Press A") → **ZR** (`rebootTo` allows 3; any button unlocks, and ZR does nothing on HOME or in dialogs, so a misread frame cannot launch a tile or confirm a prompt); HOME → done. It also stops when an application starts, after 3 unknown frames following an A, or after 200 s, and logs every class change to `unlock_once.log`. Dialogs (e.g. the Sleep prompt) are never pressed: 0.3.2 classified by JPEG size and could confirm Sleep Mode. Assumes the HOME lock ("press the same button three times") is **off**; `swkit reboot` handles that screen once with ZR×3.
+- Typical log: `class black` → HOME click → `class start` → ZR → `class home`, 12–16 s after qlaunch.
+- `swkit reboot` then drives to HOME (ZR only on `start` frames, R+A on the profile picker, HOME to wake a dark screen), keeps every frame, and writes an ALERT file if HOME with the launch tile is not reached. `--no-script-presses` leaves everything to the sysmodule.
 
 | Exit | Meaning |
 |---|---|
