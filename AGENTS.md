@@ -33,7 +33,7 @@ swkit run build/app.nro --shot-every 10 --timeout 300
 It refuses (exit 5) unless the console is on hbmenu, or on HOME with the configured launch tile selected (`tile` in consoles.json); `--close` lets it close a running title first. It then does R+A (title override) -> hbmenu -> Y (NetLoader, verified) -> `nxlink -s`. Needs devkitPro `nxlink` (PATH, `$DEVKITPRO`, or `NXLINK`).
 
 ## Files and crashes
-`swkit put build/data.bin switch/myapp/`, `swkit get switch/myapp/log.txt .`, `swkit crashes --fetch crash/` after a crash dialog.
+`swkit sync build/sd switch/myapp` (only changed files), `swkit put build/data.bin switch/myapp/`, `swkit get switch/myapp/log.txt .`, `swkit crashes --fetch crash/` after a crash dialog.
 
 ## Reboot and recovery
 - `swkit reboot --dry`, then `swkit reboot`: exit 0 = confirmed by uptime reset and HOME reached.

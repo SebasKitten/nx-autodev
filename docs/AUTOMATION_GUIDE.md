@@ -82,7 +82,7 @@ Timing (Erista, Wi-Fi): command 10 ms, `screen` ~60 ms, `shot` ~65 ms. With stoc
 Notes:
 - Port 28771 (nxlink stdio) is fixed: one `nxlink -s` server per PC. For two consoles at once, log to the SD card (`swkit get` afterwards) or your own socket. `stdio_bind_failed: true` in the run result means another listener held the port.
 - Homebrew in application mode gets cores 0-2; core 3 is shared with the system (multi-second stalls possible).
-- Assets / configs: `swkit put local switch/myapp/` (3+ MB/s), logs back with `swkit get`.
+- Assets / configs: `swkit sync build/sd switch/myapp` uploads only changed files (SHA-256 compared on the console; 7–9 MB/s for what does change); single files with `swkit put local switch/myapp/`; logs back with `swkit get`.
 
 ## 6. Crashes and stuck states
 

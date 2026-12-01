@@ -482,7 +482,7 @@ def reboot_cmd(cfg, entry, lst, dry=False, nounlock=False, kipmatch="", hw="", p
         txt = "\n".join(out)
         if any("GUARD:" in l and "GUARD ok" not in l for l in out):
             return 10, out
-        if "aborting" in txt or "failed rc=" in txt or "unreadable" in txt or "usage:" in txt:
+        if "aborting" in txt or "no reboot" in txt or "failed rc=" in txt or "unreadable" in txt or "usage:" in txt:
             return 5, out
         if dry and "dry:" in txt:
             return 0, out
@@ -777,24 +777,152 @@ def cmd_get(cfg, args):
     return {"ok": True, "file": str(p.resolve()), "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def remote_put(c, data: bytes, remote: str, force=False):
-    c.send(f"filePut {remote} {len(data)}" + (" force" if force else ""), fence=False, payload=data)
+def _kv(ln: str) -> dict:
+    out = {}
+    for tok in ln.split()[1:]:
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            out[k] = int(v) if v.lstrip("-").isdigit() else v
+    return out
+
+
+def remote_put(c, src, remote: str, force=False, legacy=False) -> dict:
+    """Upload bytes or a local file path (streamed in 1 MiB chunks). Returns the device's timing fields (0.3.1+)."""
+    size = len(src) if isinstance(src, (bytes, bytearray)) else Path(src).stat().st_size
+    c.send(f"filePut {remote} {size}" + (" force" if force else "") + (" legacy" if legacy else ""), fence=False)
+    if isinstance(src, (bytes, bytearray)):
+        c.s.sendall(src)
+    else:
+        with open(src, "rb") as f:
+            while True:
+                chunk = f.read(1 << 20)
+                if not chunk:
+                    break
+                c.s.sendall(chunk)
     c.send("", fence=False)
-    ln = c.line(timeout=max(20, len(data) / 100_000))
+    ln = c.line(timeout=max(20, size / 100_000))
     if not ln.startswith("OK"):
         raise SwkitError(ln or "filePut not supported")
-    return ln
+    return _kv(ln)
 
 
 def cmd_put(cfg, args):
     check_lease(cfg, args)
-    data = Path(args.local).read_bytes()
+    size = Path(args.local).stat().st_size
     remote = args.remote.rstrip("/") + "/" + Path(args.local).name if args.remote.endswith("/") else args.remote
     t = time.perf_counter()
     with Conn(cfg["host"], cfg["port"], timeout=30) as c:
-        remote_put(c, data, remote, args.force)
+        dev = remote_put(c, args.local, remote, args.force, getattr(args, "legacy", False))
     s = time.perf_counter() - t
-    return {"ok": True, "remote": remote, "bytes": len(data), "s": round(s, 2), "mb_s": round(len(data) / 1e6 / max(s, 1e-6), 2)}
+    out = {"ok": True, "remote": remote, "bytes": size, "s": round(s, 2), "mb_s": round(size / 1e6 / max(s, 1e-6), 2)}
+    if dev:
+        out["device"] = dev
+    return out
+
+
+def _remote_sizes(c, d: str) -> dict:
+    """name -> size for files in remote dir d ({} if it does not exist)."""
+    c.send(f"fileList {d}" if d else "fileList")
+    out = {}
+    while True:
+        ln = c.line(timeout=10)
+        if ln.startswith("ERR"):
+            return {}
+        if ln.startswith("END"):
+            return out
+        kind, size, name = ln.split(" ", 2)
+        if kind == "F":
+            out[name] = int(size)
+
+
+def _has_filehash(c) -> bool:
+    c.send("fileHash")          # 0.3.1+: immediate "ERR fileHash ..." usage line; older builds: no reply
+    try:
+        return c.line(timeout=1.5).startswith("ERR fileHash")
+    except SwkitError:
+        c.drain()
+        return False
+
+
+def _remote_hashes(c, paths, sizes) -> dict:
+    """path -> sha256 hex (None if missing), batched so each command line stays well under the 22 KB line limit."""
+    out, batch, blen = {}, [], 0
+
+    def flush():
+        if not batch:
+            return
+        c.send("fileHash " + " ".join(batch))
+        t = 10 + sum(sizes[p] for p in batch) / 10e6          # device hashes at > 20 MB/s
+        for _ in batch:
+            h, _sz, p = c.line(timeout=t).split(" ", 2)
+            out[p] = None if h == "-" else h
+        c.line(timeout=t)                                     # END
+        batch.clear()
+
+    for p in paths:
+        if blen + len(p) > 12000:
+            flush()
+            blen = 0
+        batch.append(p)
+        blen += len(p) + 1
+    flush()
+    return out
+
+
+def cmd_sync(cfg, args):
+    """Mirror a local folder to an SD folder: upload only files whose size or SHA-256 differs. One connection."""
+    check_lease(cfg, args)
+    root = Path(args.local)
+    if not root.is_dir():
+        raise SwkitError(f"not a folder: {root}", EXIT_USAGE)
+    base = args.remote.strip("/")
+    files, bad = {}, []
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and not p.is_symlink():
+            rel = p.relative_to(root).as_posix()
+            if any(ch in rel for ch in " \t:\\") or ".." in rel:
+                bad.append(rel)
+            else:
+                files[f"{base}/{rel}" if base else rel] = p
+    if bad:
+        raise SwkitError("file names with spaces, ':', '\\' or '..' cannot be sent over the line protocol", EXIT_USAGE, files=bad[:20])
+    t0 = time.perf_counter()
+    up, same, sent = [], 0, 0
+    with Conn(cfg["host"], cfg["port"], timeout=30) as c:
+        remote = {}
+        for d in sorted({r.rsplit("/", 1)[0] if "/" in r else "" for r in files}):
+            for name, size in _remote_sizes(c, d).items():
+                remote[f"{d}/{name}" if d else name] = size
+        lsize = {r: p.stat().st_size for r, p in files.items()}
+        cand = [r for r in files if remote.get(r) == lsize[r]]
+        need = [r for r in files if remote.get(r) != lsize[r]]
+        hashed, mode = 0.0, "size"
+        if cand and not args.size_only and _has_filehash(c):   # old sysmodules: size-only comparison
+            mode = "sha256"
+            th = time.perf_counter()
+            rh = _remote_hashes(c, cand, lsize)
+            hashed = time.perf_counter() - th
+            for r in cand:
+                h = hashlib.sha256()
+                with open(files[r], "rb") as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b""):
+                        h.update(chunk)
+                if rh.get(r) == h.hexdigest():
+                    same += 1
+                else:
+                    need.append(r)
+        else:
+            same = len(cand)
+        if not args.dry:
+            for r in sorted(need):
+                remote_put(c, files[r], r, args.force)
+                up.append(r)
+                sent += lsize[r]
+    s = time.perf_counter() - t0
+    out = {"ok": True, "remote": base, "files": len(files), "unchanged": same, "compare": mode,
+           "bytes": sent, "s": round(s, 2), "hash_s": round(hashed, 2), "mb_s": round(sent / 1e6 / max(s, 1e-6), 2) if sent else None}
+    out["would_upload" if args.dry else "uploaded"] = sorted(need) if args.dry else up
+    return out
 
 
 def cmd_rm(cfg, args):
@@ -868,7 +996,7 @@ def cmd_reboot(cfg, args):
         out = {"ok": code == 0, "code": code, "lines": lines, "entry": entry, "list": lst}
         if code != 0 or args.dry or args.no_home:
             if code != 0:
-                raise SwkitError(f"reboot failed (code {code})", code, **out)
+                raise SwkitError(f"reboot failed (code {code})", code, **{k: v for k, v in out.items() if k not in ("ok", "code")})
             return out
         frames = args.frames or str(state_dir() / "frames" / f"reboot-{cfg['name']}-{datetime.now():%Y%m%d-%H%M%S}")
         ok, st, hist = to_home(cfg, args.tile if args.tile is not None else cfg.get("tile", 0), args.any_home,
@@ -1142,6 +1270,13 @@ def build_parser():
     p.add_argument("local")
     p.add_argument("remote", help="destination path; ending in / keeps the file name")
     p.add_argument("--force", action="store_true", help="allow atmosphere/, bootloader/, Nintendo/, emummc/")
+    p.add_argument("--legacy", action="store_true", help="use the old stdio write path on the console (A/B timing)")
+    p = sp.add_parser("sync", help="mirror a local folder to an SD folder (uploads only changed files; SHA-256 on 0.3.1+)")
+    p.add_argument("local")
+    p.add_argument("remote", help="SD folder, e.g. switch/mygame")
+    p.add_argument("--size-only", action="store_true", help="compare sizes only (skip on-console hashing)")
+    p.add_argument("--dry", action="store_true", help="list what would be uploaded")
+    p.add_argument("--force", action="store_true", help="allow protected folders")
     p = sp.add_parser("rm", help="delete an SD file")
     p.add_argument("remote")
     p.add_argument("--force", action="store_true")
@@ -1197,7 +1332,7 @@ def build_parser():
 COMMANDS = {
     "info": cmd_info, "sysinfo": cmd_sysinfo, "shot": cmd_shot, "grid": cmd_grid, "pixel": cmd_pixel, "screen": cmd_screen,
     "hash": cmd_hash, "wait": cmd_wait, "press": cmd_press, "stick": cmd_stick, "touch": cmd_touch, "ls": cmd_ls,
-    "get": cmd_get, "put": cmd_put, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
+    "get": cmd_get, "put": cmd_put, "sync": cmd_sync, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
     "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "install-sysmodule": cmd_install,
     "bench": cmd_bench,
 }
