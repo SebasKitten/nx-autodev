@@ -3,7 +3,8 @@
 Read this before sending anything to a console. Setup, architecture and the dev loop: [docs/AUTOMATION_GUIDE.md](docs/AUTOMATION_GUIDE.md). Commands and protocol: [README.md](README.md).
 
 ## Basics
-- One CLI: `python tools/swkit.py [--console NAME | --host IP] <command>`. Every call prints ONE JSON object; check `ok` and the exit code (0 ok, 1 error, 2 usage, 3 busy, 4 timeout, 5 refused, 9 unreachable, 11 not on HOME after a reboot; reboot codes in README).
+- One CLI: `python tools/swkit.py [--console NAME | --host IP] <command>`. Every call prints ONE JSON object; check `ok` and the exit code (0 ok, 1 error, 2 usage, 3 busy, 4 timeout, 5 refused, 9 unreachable, 10 reboot guard refused, 11 not on HOME after a reboot; reboot codes in README).
+- Several consoles: each has its own `consoles.json` name, lease and ALERT file; always pass `--console NAME`. Only one `swkit run` per PC can capture nxlink stdio (port 28771).
 - Never hardcode addresses or tokens in scripts or commits: use `consoles.json` names (git-ignored), `SWITCH_HOST`, `SWITCH_TOKEN`. Exit 5 with "requires a token" = the console has one; ask the user for it.
 - `swkit info` first. `"kit": true` = this sysmodule (fast grid, files, reboot). `false` = stock sys-botbase: input, screenshots and screen recognition still work (slower), no files / reboot / sysinfo.
 
@@ -22,7 +23,8 @@ Read this before sending anything to a console. Setup, architecture and the dev 
 - Respect leases: exit 3 means someone else drives the console. Never `--ignore-lease` / `lease take --force` without the user's OK.
 - An ALERT file (exit 3, `alert: true`) means a recovery failed: stop and ask a human. Don't clear it yourself unless the user says so.
 - No memory peek/poke (disabled unless the user created `config/nx-autodev/allow_memory`); don't enable it. No `--force` writes (system folders, boot files, `config/nx-autodev/`) except a sysmodule update or setting the user asked for; no `--force` reads of `Nintendo/`, `emummc/`, `backup/` unless asked.
-- Reboot only after `swkit reboot ... --dry` showed the right entry and `GUARD ok`.
+- New console: run `swkit --host IP setup` first. If its JSON has a `question`, ask the user (show the entries) and rerun with `--entry N`; report `warnings` to the user. Save with `setup --save NAME`. Never invent a `kipmatch`: set it only when the user wants a kip (e.g. an overclock kip) enforced.
+- Reboot only after `swkit reboot ... --dry` showed the right entry and `GUARD ok`. Exit 10 = a guard refused (wrong NAND, stock entry, missing kip, Erista reboot chain): report it, don't override with `--nand-any` / `--chain-ok` without the user's OK.
 - Don't poll faster than needed (a screen check costs ~50-150 ms); don't retry a failing command in a loop. Keep at most 3 connections per console (the sysmodule drops the least recently active one) and close a connection when it reads EOF. After two failures change approach or report.
 - Keep evidence: `swkit run` writes a run folder (stdio log, screenshots); keep it with the run's tag.
 

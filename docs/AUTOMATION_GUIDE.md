@@ -19,11 +19,11 @@ nxlink stdio server <───── TCP 28771 ───────────
 
 ## 2. Console setup (once)
 
-1. Atmosphère + hekate. Note your hekate entries (`bootloader/hekate_ipl.ini`).
+1. Atmosphère (+ hekate for remote reboot), sysMMC or emuMMC. Erista without a modchip: keep `atmosphere/reboot_payload.bin` and `power_menu_reboot_function=payload` (default).
 2. Copy `sd/` to the SD root, reboot. `swkit --host <ip> info` must show `"kit": true`.
 3. System Settings: Sleep Mode → Auto-Sleep **Never** (sleep drops Wi-Fi); keep the console charging. Fixed IP (router DHCP reservation). HOME lock ("press the same button three times") **off** for fully unattended reboots.
 4. Pick one installed game whose HOME tile launches hbmenu via title override (hold R). Keep it on the first tile; put its index in `consoles.json` (`tile`).
-5. `consoles.json` (copy `consoles.example.json`; git-ignored): `host`, `reboot_entry`, `reboot_list`, `kipmatch` (Mariko), `tile`, `token`.
+5. `swkit --host <ip> setup`: reads the boot setup (hekate entries, NAND, autoboot, reboot payload) and recommends a reboot entry. If the JSON has a `question`, ask the user and rerun with `--entry N [--list L]`; fix anything in `warnings`. Then `setup --save NAME` writes `consoles.json` (`host`, `reboot_entry`, `reboot_list`, `hw`, `tile`; `kipmatch` / `chainok` only when given).
 6. Recommended: an access token. Put 8–64 printable characters in a local file, `swkit put token.txt config/nx-autodev/token --force`, reboot, then pass it as `"token"` in consoles.json or `SWITCH_TOKEN`. Memory peek/poke stay off unless you create `config/nx-autodev/allow_memory`. Details: README "Security".
 
 Other sysmodules: this build was made for HOS 22.x next to an overlay loader, sys-con, MissionControl and a status monitor; stock sys-botbase crashed `am` at boot in that combination.
@@ -106,7 +106,8 @@ Notes:
 2. `swkit reboot`: refuses if a title runs (`--allow-title` for hbmenu), sends `rebootTo`, confirms by connection loss + uptime reset, then drives to HOME:
    - the sysmodule's auto-unlock presses ZR on the start screen (any button unlocks; ZR is ignored on HOME and in dialogs); the script waits for it, presses ZR itself only on `start` frames after 8 s, ZR×3 once on `lock3`, R+A on `picker`, HOME on `dark` (after 25 s, every 20 s, max 5),
    - success = HOME with the launch tile selected (`--any-home` accepts any tile; the tile highlight gets 6 s to appear); otherwise ALERT + exit 11. Frames are kept in `<state>/frames/`. `--no-script-presses` leaves the unlock to the sysmodule (black → HOME click, start → ZR, HOME → done; 12–16 s after qlaunch).
-3. Erista: entry 0 = plain reboot into hekate's autoboot. Mariko: entry required and must load a kip matching `kipmatch`.
+3. Entry 0 (default) = plain reboot: the console boots the way it booted (hekate autoboot, or Atmosphère directly). Mariko with an entry N writes hekate's RTC reboot reason; Erista always lands on the autoboot entry.
+4. Guards on the console (exit 10 when refused): the target must boot the running NAND (emuMMC/sysMMC; `--nand-any` overrides), `stock=1` entries are refused, Erista needs a working reboot chain (reboot payload + `power_menu_reboot_function=payload` + hekate autoboot; `--chain-ok` for modchip boots). `kipmatch` is opt-in: e.g. on an overclocked console set it to the OC kip name so a reboot never lands in an entry without it.
 
 ## 8. Several agents and consoles
 
