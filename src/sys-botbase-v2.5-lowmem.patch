@@ -1,5 +1,5 @@
 diff --git a/sys-botbase/source/args.c b/sys-botbase/source/args.c
-index 8f907d9..d5a0add 100644
+index 8f907d9..1b65a6e 100644
 --- a/sys-botbase/source/args.c
 +++ b/sys-botbase/source/args.c
 @@ -17,6 +17,7 @@ int parseArgs(char* origargstr, int (*callback)(int, char**))
@@ -10,8 +10,472 @@ index 8f907d9..d5a0add 100644
          return (*callback)(argc, NULL);
      }
  
+diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
+new file mode 100644
+index 0000000..f0a05f1
+--- /dev/null
++++ b/sys-botbase/source/autodev_ext.h
+@@ -0,0 +1,263 @@
++// autodev_ext.h - switch-autodev-kit commands (0.3.0). Included by main.c after g_cap_buf / CAP_SIZE.
++// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
++// before every command (needed by filePut to read the payload).
++//
++// Screen (capture = the same debug JPEG capture as pixelPeek, decoded DC-only by dcgrid.h into 160x90 block colours):
++//   pixelPeekBin                 -> "JPG <n>\n" + n JPEG bytes                                   | "ERR ..."
++//   screenGrid [W H]             -> "GRID W H\n" + W*H*3 RGB bytes (box average of the 160x90 grid; default 160 90)
++//   pixelAt x y [x y ...]        -> "RRGGBB ..." colour of the 8x8 block containing each point (max 32 points)
++//   screenHash                   -> "HASH <16 hex>" 64-bit difference hash (9x8 grey), compare with Hamming distance
++//   screenTiming                 -> "TIMING capture_us=.. decode_us=.. jpeg=.. rc=.."  (last grid capture)
++// System:
++//   sysinfo                      -> one line key=value: fw, ams, hw, uptime, battery, charger, perf (0 handheld / 1 docked),
++//                                   temp_mc (internal, milli-C), heap_free, heap_used, title
++// SD card (paths relative to sdmc:/, no "..", no leading "/"):
++//   fileList <dir>               -> "F <size> <name>" / "D - <name>" lines, then "END <count>"   | "ERR ..."
++//   fileGet <path>               -> "FILE <n>\n" + n bytes                                      | "ERR ..."
++//   filePut <path> <size> [force]-> the client sends <size> raw bytes right after the line; written to <path>.tmp, then
++//                                   renamed over <path>.  -> "OK <size>"                          | "ERR ..."
++//   fileDel <path> [force]       -> "OK" | "ERR ..."   (files only)
++//   Writes / deletes under atmosphere/, bootloader/, Nintendo/ or emummc/ need the trailing "force".
++#ifndef AUTODEV_EXT_H
++#define AUTODEV_EXT_H
++#include <switch.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <malloc.h>
++#include <dirent.h>
++#include <sys/stat.h>
++#include <sys/socket.h>
++#include "dcgrid.h"
++
++static int g_client_fd = -1;
++#define AX_GW 160
++#define AX_GH 90
++static uint8_t ax_grid[AX_GW * AX_GH * 3];
++static int ax_gw, ax_gh;
++static u64 ax_t_cap, ax_t_dec, ax_jpeg; static int ax_rc;
++
++static u64 ax_us(u64 t0) { return armTicksToNs(armGetSystemTick() - t0) / 1000ull; }
++
++// capture into g_cap_buf; returns JPEG size or 0
++static u64 ax_capture(Result* out_rc) {
++    u64 out = 0;
++    Result rc = capsscCaptureForDebug(g_cap_buf, CAP_SIZE, &out);
++    if (R_FAILED(rc) || !out) { out = 0; rc = capsscCaptureJpegScreenShot(&out, g_cap_buf, CAP_SIZE, ViLayerStack_Screenshot, 2000000000ll); }
++    if (out_rc) *out_rc = rc;
++    return R_SUCCEEDED(rc) ? out : 0;
++}
++
++// capture + DC decode into ax_grid; 0 = ok
++static int ax_grab(void) {
++    if (!g_cap_buf) { ax_rc = -100; return -1; }
++    u64 t0 = armGetSystemTick(); Result rc = 0;
++    u64 n = ax_capture(&rc);
++    ax_t_cap = ax_us(t0); ax_jpeg = n;
++    if (!n) { ax_rc = (int)rc; return -1; }
++    u64 t1 = armGetSystemTick();
++    ax_rc = dcgrid_decode((const uint8_t*)g_cap_buf, (size_t)n, ax_grid, AX_GW, AX_GH, &ax_gw, &ax_gh);
++    ax_t_dec = ax_us(t1);
++    return ax_rc ? -1 : 0;
++}
++
++static void ax_hex_out(const u8* p, u64 n) {   // fast hex writer (pixelPeek): 4 KB chunks instead of one printf per byte
++    static const char hx[] = "0123456789ABCDEF";
++    char out[4096];
++    while (n) {
++        u64 k = n > sizeof out / 2 ? sizeof out / 2 : n;
++        for (u64 i = 0; i < k; i++) { out[2 * i] = hx[p[i] >> 4]; out[2 * i + 1] = hx[p[i] & 15]; }
++        fwrite(out, 1, (size_t)(2 * k), stdout);
++        p += k; n -= k;
++    }
++}
++
++// ---- SD helpers
++static int ax_sd_ok;
++static int ax_sd(void) {
++    if (!ax_sd_ok) { if (R_SUCCEEDED(fsdevMountSdmc())) ax_sd_ok = 1; }
++    return ax_sd_ok;
++}
++static int ax_path(const char* rel, char* out, size_t sz) {   // 1 = ok
++    if (!rel || !rel[0] || rel[0] == '/' || strstr(rel, "..") || strchr(rel, '\\') || strchr(rel, ':')) return 0;
++    snprintf(out, sz, "sdmc:/%s", rel);
++    return 1;
++}
++static int ax_protected(const char* rel) {
++    static const char* const pfx[] = { "atmosphere/", "bootloader/", "nintendo/", "emummc/", "atmosphere", "bootloader", "Nintendo", "emummc" };
++    for (unsigned i = 0; i < 4; i++) if (!strncasecmp(rel, pfx[i], strlen(pfx[i]))) return 1;
++    for (unsigned i = 4; i < 8; i++) if (!strcasecmp(rel, pfx[i])) return 1;
++    return 0;
++}
++static int ax_has_force(int argc, char** argv, int from) { for (int i = from; i < argc; i++) if (!strcmp(argv[i], "force")) return 1; return 0; }
++
++static int ax_recv_exact(int fd, u8* dst, u64 n) {
++    u64 got = 0;
++    while (got < n) { ssize_t r = recv(fd, dst + got, (size_t)(n - got), 0); if (r <= 0) return 0; got += (u64)r; }
++    return 1;
++}
++
++static int ax_cmd(int argc, char** argv)
++{
++    const char* c = argv[0];
++    if (!strcmp(c, "pixelPeekBin")) {
++        if (!g_cap_buf) { printf("ERR no capture buffer\n"); return 1; }
++        Result rc = 0; u64 n = ax_capture(&rc);
++        if (!n) { printf("ERR pixelPeekBin rc=0x%x\n", (unsigned)rc); return 1; }
++        printf("JPG %llu\n", (unsigned long long)n);
++        fwrite(g_cap_buf, 1, (size_t)n, stdout);
++        return 1;
++    }
++    if (!strcmp(c, "screenGrid")) {
++        int w = argc > 2 ? atoi(argv[1]) : AX_GW, h = argc > 2 ? atoi(argv[2]) : AX_GH;
++        if (ax_grab()) { printf("ERR screenGrid rc=%d\n", ax_rc); return 1; }
++        if (w < 1 || w > ax_gw || h < 1 || h > ax_gh) { printf("ERR screenGrid W 1..%d H 1..%d\n", ax_gw, ax_gh); return 1; }
++        printf("GRID %d %d\n", w, h);
++        for (int y = 0; y < h; y++) {
++            int y0 = y * ax_gh / h, y1 = (y + 1) * ax_gh / h; if (y1 <= y0) y1 = y0 + 1;
++            for (int x = 0; x < w; x++) {
++                int x0 = x * ax_gw / w, x1 = (x + 1) * ax_gw / w; if (x1 <= x0) x1 = x0 + 1;
++                u32 s[3] = { 0, 0, 0 }, k = 0;
++                for (int yy = y0; yy < y1; yy++) for (int xx = x0; xx < x1; xx++) { const u8* p = ax_grid + ((size_t)yy * ax_gw + xx) * 3; s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; k++; }
++                u8 px[3] = { (u8)(s[0] / k), (u8)(s[1] / k), (u8)(s[2] / k) };
++                fwrite(px, 1, 3, stdout);
++            }
++        }
++        return 1;
++    }
++    if (!strcmp(c, "pixelAt")) {
++        int np = (argc - 1) / 2;
++        if (np < 1 || np > 32 || (argc - 1) % 2) { printf("ERR pixelAt x y [x y ...] (1..32 points)\n"); return 1; }
++        if (ax_grab()) { printf("ERR pixelAt rc=%d\n", ax_rc); return 1; }
++        for (int i = 0; i < np; i++) {
++            int x = atoi(argv[1 + 2 * i]), y = atoi(argv[2 + 2 * i]);
++            if (x < 0 || y < 0 || x / 8 >= ax_gw || y / 8 >= ax_gh) { printf("%sERR", i ? " " : ""); continue; }
++            const u8* p = ax_grid + ((size_t)(y / 8) * ax_gw + x / 8) * 3;
++            printf("%s%02X%02X%02X", i ? " " : "", p[0], p[1], p[2]);
++        }
++        printf("\n");
++        return 1;
++    }
++    if (!strcmp(c, "screenHash")) {
++        if (ax_grab()) { printf("ERR screenHash rc=%d\n", ax_rc); return 1; }
++        u8 g[8][9];
++        for (int y = 0; y < 8; y++) for (int x = 0; x < 9; x++) {
++            int y0 = y * ax_gh / 8, y1 = (y + 1) * ax_gh / 8, x0 = x * ax_gw / 9, x1 = (x + 1) * ax_gw / 9; u32 s = 0, k = 0;
++            for (int yy = y0; yy < y1; yy++) for (int xx = x0; xx < x1; xx++) { const u8* p = ax_grid + ((size_t)yy * ax_gw + xx) * 3; s += (u32)(p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8; k++; }
++            g[y][x] = (u8)(k ? s / k : 0);
++        }
++        u64 hsh = 0;
++        for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) hsh = (hsh << 1) | (g[y][x] > g[y][x + 1] ? 1 : 0);
++        printf("HASH %016llx\n", (unsigned long long)hsh);
++        return 1;
++    }
++    if (!strcmp(c, "screenTiming")) {
++        printf("TIMING capture_us=%llu decode_us=%llu jpeg=%llu rc=%d grid=%dx%d\n", (unsigned long long)ax_t_cap, (unsigned long long)ax_t_dec, (unsigned long long)ax_jpeg, ax_rc, ax_gw, ax_gh);
++        return 1;
++    }
++    if (!strcmp(c, "sysinfo")) {
++        char fw[0x20] = "?"; SetSysFirmwareVersion fv;
++        if (R_SUCCEEDED(setsysGetFirmwareVersion(&fv))) snprintf(fw, sizeof fw, "%s", fv.display_version);
++        u64 ams = 0, hw = 99;
++        if (R_SUCCEEDED(splInitialize())) { splGetConfig((SplConfigItem)65000, &ams); splGetConfig(SplConfigItem_HardwareType, &hw); splExit(); }
++        u32 batt = 0; PsmChargerType ct = PsmChargerType_Unconnected; int have_psm = 0;
++        if (R_SUCCEEDED(psmInitialize())) { psmGetBatteryChargePercentage(&batt); psmGetChargerType(&ct); psmExit(); have_psm = 1; }
++        u32 perf = 99;
++        if (R_SUCCEEDED(apmInitialize())) { ApmPerformanceMode pm; if (R_SUCCEEDED(apmGetPerformanceMode(&pm))) perf = (u32)pm; apmExit(); }
++        s32 temp_mc = -1;
++        if (R_SUCCEEDED(tsInitialize())) {
++            if (hosversionAtLeast(14, 0, 0)) { TsSession s; if (R_SUCCEEDED(tsOpenSession(&s, TsDeviceCode_LocationInternal))) { float t = 0; if (R_SUCCEEDED(tsSessionGetTemperature(&s, &t))) temp_mc = (s32)(t * 1000.0f); tsSessionClose(&s); } }
++            else { s32 t = 0; if (R_SUCCEEDED(tsGetTemperature(TsLocation_Internal, &t))) temp_mc = t * 1000; }
++            tsExit();
++        }
++        u64 tid = 0, pid = 0;
++        if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&pid)) && pid) pminfoGetProgramId(&tid, pid);
++        struct mallinfo mi = mallinfo();
++        printf("SYSINFO fw=%s ams=%u.%u.%u hw=%s uptime=%llu battery=%u charger=%d perf=%u temp_mc=%d heap_free=%u heap_used=%u title=%016llx\n",
++               fw, (unsigned)((ams >> 56) & 0xff), (unsigned)((ams >> 48) & 0xff), (unsigned)((ams >> 40) & 0xff),
++               hw <= 1 ? "erista" : hw <= 5 ? "mariko" : "?", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()),
++               have_psm ? batt : 0, have_psm ? (int)ct : -1, perf, (int)temp_mc, (unsigned)mi.fordblks, (unsigned)mi.uordblks, (unsigned long long)tid);
++        return 1;
++    }
++    if (!strcmp(c, "fileList")) {
++        char p[FS_MAX_PATH]; const char* rel = argc > 1 ? argv[1] : "";
++        if (!ax_sd()) { printf("ERR sd mount\n"); return 1; }
++        if (rel[0]) { if (!ax_path(rel, p, sizeof p)) { printf("ERR bad path\n"); return 1; } } else snprintf(p, sizeof p, "sdmc:/");
++        DIR* d = opendir(p);
++        if (!d) { printf("ERR cannot open %s\n", rel); return 1; }
++        struct dirent* e; int n = 0;
++        while ((e = readdir(d))) {
++            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
++            char fp[FS_MAX_PATH]; struct stat st;
++            snprintf(fp, sizeof fp, "%s%s%s", p, p[strlen(p) - 1] == '/' ? "" : "/", e->d_name);
++            if (e->d_type == DT_DIR) printf("D - %s\n", e->d_name);
++            else printf("F %lld %s\n", stat(fp, &st) == 0 ? (long long)st.st_size : -1LL, e->d_name);
++            n++;
++        }
++        closedir(d);
++        printf("END %d\n", n);
++        return 1;
++    }
++    if (!strcmp(c, "fileGet")) {
++        char p[FS_MAX_PATH];
++        if (argc < 2 || !ax_path(argv[1], p, sizeof p)) { printf("ERR bad path\n"); return 1; }
++        if (!ax_sd() || !g_cap_buf) { printf("ERR sd mount\n"); return 1; }
++        FILE* f = fopen(p, "rb");
++        if (!f) { printf("ERR cannot open\n"); return 1; }
++        fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
++        if (n < 0) { fclose(f); printf("ERR size\n"); return 1; }
++        printf("FILE %ld\n", n);
++        long left = n;
++        while (left > 0) {
++            size_t k = fread(g_cap_buf, 1, left > (long)CAP_SIZE ? CAP_SIZE : (size_t)left, f);
++            if (!k) { memset(g_cap_buf, 0, CAP_SIZE); k = left > (long)CAP_SIZE ? CAP_SIZE : (size_t)left; }   // keep the framing even on a read error
++            fwrite(g_cap_buf, 1, k, stdout); left -= (long)k;
++        }
++        fclose(f);
++        return 1;
++    }
++    if (!strcmp(c, "filePut")) {
++        char p[FS_MAX_PATH], tmp[FS_MAX_PATH + 8];
++        if (argc < 3) { printf("ERR filePut <path> <size> [force]\n"); return 1; }
++        long long n = atoll(argv[2]);
++        int ok_path = ax_path(argv[1], p, sizeof p);
++        int allowed = ok_path && (!ax_protected(argv[1]) || ax_has_force(argc, argv, 3));
++        if (n < 0 || n > (1LL << 32) || !g_cap_buf || g_client_fd < 0) { printf("ERR filePut size\n"); return 1; }
++        FILE* f = NULL;
++        if (allowed && ax_sd()) {
++            // create parent directories
++            char dir[FS_MAX_PATH]; snprintf(dir, sizeof dir, "%s", p);
++            for (char* s = dir + 6; *s; s++) if (*s == '/') { *s = 0; mkdir(dir, 0777); *s = '/'; }
++            snprintf(tmp, sizeof tmp, "%s.tmp", p);
++            f = fopen(tmp, "wb");
++        }
++        long long left = n; int rx_ok = 1;
++        while (left > 0) {   // always drain the payload so the connection stays in sync
++            u64 k = left > (long long)CAP_SIZE ? CAP_SIZE : (u64)left;
++            if (!ax_recv_exact(g_client_fd, (u8*)g_cap_buf, k)) { rx_ok = 0; break; }
++            if (f && fwrite(g_cap_buf, 1, (size_t)k, f) != k) { fclose(f); f = NULL; remove(tmp); allowed = -1; }
++            left -= (long long)k;
++        }
++        if (!ok_path) { printf("ERR bad path\n"); return 1; }
++        if (allowed == 0) { printf("ERR protected path (add force)\n"); return 1; }
++        if (!f) { printf("ERR write failed\n"); return 1; }
++        fclose(f);
++        if (!rx_ok) { remove(tmp); printf("ERR payload incomplete\n"); return 1; }
++        remove(p);
++        if (rename(tmp, p)) { printf("ERR rename\n"); return 1; }
++        printf("OK %lld\n", n);
++        return 1;
++    }
++    if (!strcmp(c, "fileDel")) {
++        char p[FS_MAX_PATH]; struct stat st;
++        if (argc < 2 || !ax_path(argv[1], p, sizeof p)) { printf("ERR bad path\n"); return 1; }
++        if (ax_protected(argv[1]) && !ax_has_force(argc, argv, 2)) { printf("ERR protected path (add force)\n"); return 1; }
++        if (!ax_sd()) { printf("ERR sd mount\n"); return 1; }
++        if (stat(p, &st) || S_ISDIR(st.st_mode)) { printf("ERR not a file\n"); return 1; }
++        printf(remove(p) ? "ERR remove\n" : "OK\n");
++        return 1;
++    }
++    return 0;
++}
++#endif
+diff --git a/sys-botbase/source/dcgrid.h b/sys-botbase/source/dcgrid.h
+new file mode 100644
+index 0000000..d3a0d9c
+--- /dev/null
++++ b/sys-botbase/source/dcgrid.h
+@@ -0,0 +1,189 @@
++// dcgrid.h - DC-only baseline JPEG decoder: one RGB value per 8x8 luma block (the block average), no IDCT.
++// Used for cheap screen classification on the console (1280x720 capture -> 160x90 RGB, ~43 KB output, no heap).
++// Portable C99 (no libnx dependency) so it can be unit-tested on a PC.
++//
++//   int dcgrid_decode(const uint8_t* jpg, size_t n, uint8_t* rgb, int max_w, int max_h, int* out_w, int* out_h);
++//   rgb receives out_w*out_h*3 bytes (row-major); returns 0 on success, <0 on error (see DCG_E_*).
++// Supports: baseline/extended Huffman (SOF0/SOF1), 1 or 3 components, sampling factors 1..2, one interleaved scan,
++// restart intervals, byte stuffing. Not supported: progressive, arithmetic coding, 12-bit, multi-scan.
++#ifndef DCGRID_H
++#define DCGRID_H
++#include <stdint.h>
++#include <stddef.h>
++#include <string.h>
++
++enum { DCG_E_FORMAT = -1, DCG_E_UNSUPPORTED = -2, DCG_E_TRUNCATED = -3, DCG_E_HUFFMAN = -4, DCG_E_SIZE = -5 };
++
++typedef struct { uint16_t maxcode[18]; int16_t valptr[17]; uint16_t mincode[17]; uint8_t vals[256]; uint8_t present; } dcg_huff;
++typedef struct { uint8_t id, h, v, tq, td, ta; int pred; } dcg_comp;
++typedef struct {
++    const uint8_t* p; const uint8_t* end;
++    uint32_t bits; int nbits; int marker_hit;
++} dcg_bits;
++
++static void dcg_build(dcg_huff* t, const uint8_t* counts, const uint8_t* vals, int nvals) {
++    int code = 0, k = 0;
++    memcpy(t->vals, vals, (size_t)nvals);
++    for (int l = 1; l <= 16; l++) {
++        t->valptr[l] = (int16_t)k; t->mincode[l] = (uint16_t)code;
++        code += counts[l - 1]; k += counts[l - 1];
++        t->maxcode[l] = counts[l - 1] ? (uint16_t)(code - 1) : 0xFFFF;   // 0xFFFF = no codes of this length
++        if (!counts[l - 1]) t->mincode[l] = 0xFFFF;
++        code <<= 1;
++    }
++    t->present = 1;
++}
++
++static int dcg_fill(dcg_bits* b) {   // keep >= 16 bits; stops at markers (feeds zeros afterwards)
++    while (b->nbits <= 24) {
++        uint32_t c = 0;
++        if (!b->marker_hit && b->p < b->end) {
++            c = *b->p;
++            if (c == 0xFF) {
++                if (b->p + 1 >= b->end) { b->marker_hit = 1; c = 0; }
++                else if (b->p[1] == 0x00) { b->p += 2; }
++                else { b->marker_hit = 1; c = 0; }   // RSTn / EOI: leave p on the marker
++            } else b->p++;
++        }
++        b->bits |= c << (24 - b->nbits); b->nbits += 8;
++    }
++    return 0;
++}
++static inline int dcg_getbits(dcg_bits* b, int n) {
++    if (!n) return 0;
++    if (b->nbits < n) dcg_fill(b);
++    int v = (int)(b->bits >> (32 - n)); b->bits <<= n; b->nbits -= n; return v;
++}
++static inline int dcg_decode(dcg_bits* b, const dcg_huff* t) {
++    if (b->nbits < 16) dcg_fill(b);
++    int code = 0;
++    for (int l = 1; l <= 16; l++) {
++        code = (code << 1) | (int)(b->bits >> 31); b->bits <<= 1; b->nbits--;
++        if (t->maxcode[l] != 0xFFFF && code <= t->maxcode[l] && code >= t->mincode[l]) return t->vals[t->valptr[l] + code - t->mincode[l]];
++    }
++    return -1;
++}
++static inline int dcg_extend(int v, int s) { return (s && v < (1 << (s - 1))) ? v - (1 << s) + 1 : v; }
++
++static inline uint8_t dcg_clamp(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
++
++static int dcgrid_decode(const uint8_t* jpg, size_t n, uint8_t* rgb, int max_w, int max_h, int* out_w, int* out_h)
++{
++    static dcg_huff hdc[4], hac[4];
++    uint16_t q[4] = { 1, 1, 1, 1 };   // only the DC quantiser (index 0) matters
++    dcg_comp comp[3]; int ncomp = 0, width = 0, height = 0, restart = 0, hmax = 1, vmax = 1;
++    memset(hdc, 0, sizeof hdc); memset(hac, 0, sizeof hac); memset(comp, 0, sizeof comp);
++    if (n < 4 || jpg[0] != 0xFF || jpg[1] != 0xD8) return DCG_E_FORMAT;
++    const uint8_t* p = jpg + 2; const uint8_t* end = jpg + n;
++    int scan_order[3] = { 0, 1, 2 }, nscan = 0;
++    for (;;) {
++        while (p < end && *p != 0xFF) p++;
++        while (p < end && *p == 0xFF) p++;
++        if (p >= end) return DCG_E_TRUNCATED;
++        uint8_t m = *p++;
++        if (m == 0xD8 || (m >= 0xD0 && m <= 0xD7) || m == 0x01) continue;
++        if (m == 0xD9) return DCG_E_FORMAT;
++        if (p + 2 > end) return DCG_E_TRUNCATED;
++        int len = (p[0] << 8) | p[1];
++        if (len < 2 || p + len > end) return DCG_E_TRUNCATED;
++        const uint8_t* s = p + 2; const uint8_t* se = p + len;
++        if (m == 0xC0 || m == 0xC1) {
++            if (s[0] != 8) return DCG_E_UNSUPPORTED;
++            height = (s[1] << 8) | s[2]; width = (s[3] << 8) | s[4]; ncomp = s[5];
++            if ((ncomp != 1 && ncomp != 3) || len < 8 + 3 * ncomp) return DCG_E_UNSUPPORTED;
++            for (int i = 0; i < ncomp; i++) {
++                comp[i].id = s[6 + 3 * i]; comp[i].h = s[7 + 3 * i] >> 4; comp[i].v = s[7 + 3 * i] & 15; comp[i].tq = s[8 + 3 * i] & 3;
++                if (comp[i].h < 1 || comp[i].h > 2 || comp[i].v < 1 || comp[i].v > 2) return DCG_E_UNSUPPORTED;
++                if (comp[i].h > hmax) hmax = comp[i].h;
++                if (comp[i].v > vmax) vmax = comp[i].v;
++            }
++        } else if (m >= 0xC2 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
++            return DCG_E_UNSUPPORTED;   // progressive / lossless / arithmetic
++        } else if (m == 0xDB) {
++            while (s < se) {
++                int pq = s[0] >> 4, tq = s[0] & 3;
++                q[tq] = pq ? (uint16_t)((s[1] << 8) | s[2]) : s[1];
++                s += 1 + (pq ? 128 : 64);
++            }
++        } else if (m == 0xC4) {
++            while (s + 17 <= se) {
++                int tc = s[0] >> 4, th = s[0] & 3, tot = 0;
++                for (int i = 0; i < 16; i++) tot += s[1 + i];
++                if (tot > 256 || s + 17 + tot > se) return DCG_E_HUFFMAN;
++                dcg_build(tc ? &hac[th] : &hdc[th], s + 1, s + 17, tot);
++                s += 17 + tot;
++            }
++        } else if (m == 0xDD) {
++            restart = (s[0] << 8) | s[1];
++        } else if (m == 0xDA) {
++            nscan = s[0];
++            if (!ncomp || nscan != ncomp) return DCG_E_UNSUPPORTED;   // one interleaved scan only
++            for (int i = 0; i < nscan; i++) {
++                int cid = s[1 + 2 * i], k;
++                for (k = 0; k < ncomp && comp[k].id != cid; k++) {}
++                if (k == ncomp) return DCG_E_FORMAT;
++                comp[k].td = s[2 + 2 * i] >> 4; comp[k].ta = s[2 + 2 * i] & 3; scan_order[i] = k;
++                if (!hdc[comp[k].td].present || !hac[comp[k].ta].present) return DCG_E_HUFFMAN;
++            }
++            p = se;
++            break;
++        }
++        p = se;
++    }
++    // block grid at luma (max sampling) resolution
++    int mcux = (width + 8 * hmax - 1) / (8 * hmax), mcuy = (height + 8 * vmax - 1) / (8 * vmax);
++    int gw = (width + 7) / 8, gh = (height + 7) / 8;
++    if (gw > max_w || gh > max_h) return DCG_E_SIZE;
++    memset(rgb, 128, (size_t)gw * gh * 3);   // YCbCr planes interleaved in place, converted at the end
++    dcg_bits b; b.p = p; b.end = end; b.bits = 0; b.nbits = 0; b.marker_hit = 0;
++    int mcus = mcux * mcuy, todo = restart;
++    for (int mi = 0; mi < mcus; mi++) {
++        if (restart && todo == 0) {   // expect RSTn: realign, reset predictors
++            b.nbits = 0; b.bits = 0;
++            while (b.p + 1 < end && !(b.p[0] == 0xFF && b.p[1] >= 0xD0 && b.p[1] <= 0xD7)) b.p++;
++            if (b.p + 1 < end) b.p += 2;
++            b.marker_hit = 0; todo = restart;
++            for (int c = 0; c < ncomp; c++) comp[c].pred = 0;
++        }
++        int mx = mi % mcux, my = mi / mcux;
++        for (int si = 0; si < nscan; si++) {
++            dcg_comp* c = &comp[scan_order[si]];
++            const dcg_huff* dt = &hdc[c->td]; const dcg_huff* at = &hac[c->ta];
++            for (int by = 0; by < c->v; by++) for (int bx = 0; bx < c->h; bx++) {
++                int sz = dcg_decode(&b, dt);
++                if (sz < 0 || sz > 11) return DCG_E_HUFFMAN;
++                c->pred += dcg_extend(dcg_getbits(&b, sz), sz);
++                for (int k = 1; k < 64;) {   // skip AC coefficients
++                    int rs = dcg_decode(&b, at);
++                    if (rs < 0) return DCG_E_HUFFMAN;
++                    int r = rs >> 4, s2 = rs & 15;
++                    if (!s2) { if (r != 15) break; k += 16; continue; }
++                    k += r; dcg_getbits(&b, s2); k++;
++                }
++                int t8 = c->pred * (int)q[c->tq] + 4;
++                int val = (t8 >= 0 ? t8 / 8 : -((-t8 + 7) / 8)) + 128;   // block mean = floor((DC+4)/8) + 128 (same as the Python decoder)
++                // this block covers (hmax/h) x (vmax/v) luma-grid cells
++                int cw = hmax / c->h, ch = vmax / c->v;
++                int gx0 = (mx * c->h + bx) * cw, gy0 = (my * c->v + by) * ch;
++                int plane = (int)(c - comp);
++                for (int yy = 0; yy < ch; yy++) for (int xx = 0; xx < cw; xx++) {
++                    int gx = gx0 + xx, gy = gy0 + yy;
++                    if (gx < gw && gy < gh) rgb[((size_t)gy * gw + gx) * 3 + plane] = dcg_clamp(val);
++                }
++            }
++        }
++        if (restart) todo--;
++    }
++    for (size_t i = 0; i < (size_t)gw * gh; i++) {   // YCbCr (JFIF) -> RGB, fixed point 16.16
++        uint8_t* px = rgb + i * 3;
++        int y = px[0];
++        if (ncomp == 1) { px[1] = px[2] = (uint8_t)y; continue; }
++        int cb = px[1] - 128, cr = px[2] - 128;
++        px[0] = dcg_clamp(y + ((91881 * cr + 32768) >> 16));
++        px[1] = dcg_clamp(y - ((22554 * cb + 46802 * cr + 32768) >> 16));
++        px[2] = dcg_clamp(y + ((116130 * cb + 32768) >> 16));
++    }
++    *out_w = gw; *out_h = gh;
++    return 0;
++}
++#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..a7c472e 100644
+index 92e6283..d41b945 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -51,7 +515,16 @@ index 92e6283..a7c472e 100644
      if (R_FAILED(rc))
          fatalThrow(rc);
      rc = capsscInitialize();
-@@ -149,11 +155,142 @@ void makeClickSeq(char* seq)
+@@ -114,7 +120,7 @@ void __appExit(void)
+     viExit();
+ }
+ 
+-u64 mainLoopSleepTime = 50;
++u64 mainLoopSleepTime = 5;   // autodev: was 50 ms; poll() blocks while idle, the sleep only adds latency after each command
+ u64 freezeRate = 3;
+ bool debugResultCodes = false;
+ 
+@@ -149,11 +155,145 @@ void makeClickSeq(char* seq)
      mutexUnlock(&clickMutex);
  }
  
@@ -154,10 +627,13 @@ index 92e6283..a7c472e 100644
 +
 +static unsigned px_calls, px_fail_malloc, px_fail_rc, px_fallback_ok, px_fallback_fail; static u32 px_last_rc, px_last_rc2; static u64 px_last_size, px_last_out;   // pixelPeek diagnostics (pixelDiag)
 +#include <malloc.h>
++#include "autodev_ext.h"
  int argmain(int argc, char** argv)
  {
      if (argc == 0)
          return 0;
++    if (ax_cmd(argc, argv))   // switch-autodev-kit commands (screen grid, binary capture, sysinfo, SD files)
++        return 0;
  
 +    // lowmem addition: reboot from the sysmodule (no applet launch, so it works at any R+A launch count). Logic = reboot_core.h.
 +    //   rebootCaps                                    -> "rebootTo 1 ..." (capability marker for tools/sbreboot.py in this kit)
@@ -194,7 +670,7 @@ index 92e6283..a7c472e 100644
  
      //peek <address in hex or dec> <amount of bytes in hex or dec>
      if (!strcmp(argv[0], "peek"))
-@@ -562,27 +699,61 @@ int argmain(int argc, char** argv)
+@@ -562,27 +702,60 @@ int argmain(int argc, char** argv)
          printf("%d\n", isRunning);
      }
  
@@ -222,7 +698,7 @@ index 92e6283..a7c472e 100644
 +        if (g_cap_buf) {   // reserved buffer: no malloc, cannot fail from fragmentation
 +            outSize = 0; rc = capsscCaptureForDebug(g_cap_buf, CAP_SIZE, &outSize);
 +            px_last_rc = (u32)rc; px_last_size = CAP_SIZE; px_last_out = outSize;
-+            if (R_SUCCEEDED(rc) && outSize) { for (u64 i = 0; i < outSize; i++) printf("%02X", (unsigned char)g_cap_buf[i]); printf("\n"); reserved_used = 1; }
++            if (R_SUCCEEDED(rc) && outSize) { ax_hex_out((const u8*)g_cap_buf, outSize); printf("\n"); reserved_used = 1; }
 +            else px_fail_rc++;
          }
 -        printf("\n");
@@ -256,8 +732,7 @@ index 92e6283..a7c472e 100644
 +        }        if (!buf) {
 +            printf("ERR pixelPeek malloc_fail=%u rc=0x%x size=0x%llx tried=%d\n", px_fail_malloc, (unsigned)px_last_rc, (unsigned long long)px_last_size, tried);
 +        } else {
-+            for (u64 i = 0; i < outSize; i++)
-+                printf("%02X", (unsigned char)buf[i]);
++            ax_hex_out((const u8*)buf, outSize);
 +            printf("\n");
 +            free(buf);
 +        }
@@ -272,7 +747,7 @@ index 92e6283..a7c472e 100644
      if (!strcmp(argv[0], "getVersion")) {
          printf("%s\n", VERSION_S);
      }
-@@ -999,6 +1170,7 @@ int main()
+@@ -999,6 +1172,7 @@ int main()
  
      initFreezes();
  
@@ -280,7 +755,7 @@ index 92e6283..a7c472e 100644
      // freeze thread
      mutexInit(&freezeMutex);
      rc = threadCreate(&freezeThread, sub_freeze, (void*)&freeze_thr_state, NULL, THREAD_SIZE, 0x2C, -2);
-@@ -1025,6 +1197,8 @@ int main()
+@@ -1025,6 +1199,8 @@ int main()
  
      flashLed();
  
@@ -289,7 +764,7 @@ index 92e6283..a7c472e 100644
      while (true)
      {
          poll(pfds, fd_count, -1);
-@@ -1038,6 +1212,9 @@ int main()
+@@ -1038,6 +1214,9 @@ int main()
                      newfd = accept(listenfd, (struct sockaddr*)&client, (socklen_t*)&c);
                      if (newfd != -1)
                      {
@@ -299,9 +774,19 @@ index 92e6283..a7c472e 100644
                          add_to_pfds(&pfds, newfd, &fd_count, &fd_size);
                      }
                      else {
-diff --git a/custom/sys-botbase/source/reboot_core.h b/sys-botbase/source/reboot_core.h
+@@ -1071,7 +1250,9 @@ int main()
+                                 fflush(stdout);
+                                 dup2(pfds[i].fd, STDOUT_FILENO);
+ 
++                                g_client_fd = pfds[i].fd;   // autodev: filePut reads its payload from the client socket
+                                 parseArgs(linebuf, &argmain);
++                                fflush(stdout);   // autodev: reply now, not when the next line arrives
+ 
+                                 if (echoCommands) {
+                                     printf("%s\n", linebuf);
+diff --git a/sys-botbase/source/reboot_core.h b/sys-botbase/source/reboot_core.h
 new file mode 100644
-index 0000000..0762698
+index 0000000..10944bf
 --- /dev/null
 +++ b/sys-botbase/source/reboot_core.h
 @@ -0,0 +1,273 @@
