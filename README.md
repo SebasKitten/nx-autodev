@@ -53,7 +53,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.5.1`: `exefs.nsp` SHA-256 `57368D3DFBD74DC551945DF065E88F960714F0EA6C520BFD66BFD078BAA106DA`. swkit requires the sysmodule at 0.5.1 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.5.2`: `exefs.nsp` SHA-256 `374D5F50AB69B4742E0622DBA6631FCD751F37206A8A83A8F58EC91F5F2035D3`. swkit requires the sysmodule at 0.5.2 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy the release zip's `atmosphere/` (or this repo's `sd/` contents) to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -106,7 +106,7 @@ swkit symbolize REPORT --elf F [--module M]  an Atmosphère crash report -> func
 swkit macro play FILE [--speed X] [--dry] | macro record FILE [--duration S] [--hz N]
 swkit mux [status|start|stop]                the PC-wide stdio listener (no console needed)
 swkit close                                  close the running title (verifies the close dialog before A)
-swkit ls DIR | get REMOTE LOCAL | put LOCAL REMOTE | rm REMOTE  [--force for protected paths] | crashes [--fetch DIR]
+swkit ls DIR | get REMOTE LOCAL | put LOCAL REMOTE | rm REMOTE (file or empty folder)  [--force for protected paths] | crashes [--fetch DIR]
 swkit sync LOCAL_DIR SD_DIR [--dry] [--size-only] [--verify] [--delete]
                                              upload only changed files: size, then SHA-256 on the console; a
                                              per-console manifest skips hashing of files unchanged since the last
@@ -176,7 +176,7 @@ filePut PATH N [force]     -> N raw bytes after the line -> "OK N ..." (written 
                               FAT32 cards stop at 4 GiB - 1; a bad or protected path is refused before the payload and the
                               connection closed)
 fileHash PATH [PATH ...]   -> "<sha256|-> <size|-1> PATH" per path, then "END <n> us=<t>"
-fileDel PATH [force]       -> "OK"
+fileDel PATH [force]       -> "OK" (file) | "OK dir" (empty folder; never recursive)
 bootInfo                   -> "BOOT hw=.. mode=sys|emu|? autoboot=.. ..." + "ENTRY list=.. n=.. nand=.. stock=.. kips=.. name=.." + "END <n>"
 rebootCaps                 -> "rebootTo 1 ... uptime=<s> kit=<version> auth=0|1 memory=0|1"
 rebootTo E L [dry] [nounlock] [nandany] [chainok] [kipmatch=S] [hw=erista|mariko] [payload]

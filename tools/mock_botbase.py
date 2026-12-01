@@ -40,7 +40,7 @@ class State:
     jpeg = JPEG_1PX
     sd = None
     token = None
-    kit = "0.5.1"   # version reported by rebootCaps
+    kit = "0.5.2"   # version reported by rebootCaps
     grid = None   # (w, h, rgb) served by screenGrid / pixelAt / screenClass (default: black 160x90)
     boot = ["BOOT hw=mariko mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
             "ENTRY list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW (sysMMC)"]   # bootInfo reply (tests)
@@ -263,10 +263,18 @@ class Handler(socketserver.StreamRequestHandler):
                 reply("END %d us=1" % len(a))
             elif cmd == "fileDel":
                 p = _safe(a[0]) if a else None
-                if not p or not os.path.isfile(p):
-                    reply("ERR not a file")
+                if not p:
+                    reply("ERR bad path")
                 elif _prot(a[0]) and "force" not in a[1:]:
                     reply("ERR protected path (add force)")
+                elif os.path.isdir(p):   # 0.5.2: empty folders only
+                    if os.listdir(p):
+                        reply("ERR folder not empty")
+                    else:
+                        os.rmdir(p)
+                        reply("OK dir")
+                elif not os.path.isfile(p):
+                    reply("ERR not found")
                 else:
                     os.remove(p)
                     reply("OK")

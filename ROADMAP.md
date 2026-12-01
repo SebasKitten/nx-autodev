@@ -7,6 +7,7 @@
 - Macro recording verified with a human on a physical controller (the virtual-controller path is verified).
 
 ## Done
+- 0.5.2: `rm` deletes empty folders.
 - 0.5.1: review cleanup, stock support dropped, streamed downloads of any size, uploads up to 1 TiB, spaces in paths, sync manifest, 2.4 ms commands.
 - 0.5.0: `doctor`, crash capture + symbolization in `run`, telemetry (`perf`, `run --perf-every`, overhead measured within noise), `wake`, launch counter + `run --reboot-after`, input macros (play / record), `--console a,b` fan-out.
 - 0.4.6: Screen Lock (`lock3`) unlock with ZR ×3, both themes; `picker` and `lock3` rules from real frames.
