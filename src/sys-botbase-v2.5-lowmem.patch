@@ -12,11 +12,11 @@ index 8f907d9..1b65a6e 100644
  
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..c2182c5
+index 0000000..cfa4c50
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,637 @@
-+// autodev_ext.h - nx-autodev commands (0.4.0; called switch-autodev-kit before). Included by main.c after g_cap_buf / CAP_SIZE.
+@@ -0,0 +1,682 @@
++// autodev_ext.h - nx-autodev commands (0.4.1; called switch-autodev-kit before). Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
 +//
@@ -42,7 +42,9 @@ index 0000000..c2182c5
 +//   boot.dat, boot.ini, exosphere.ini, hbmenu.nro need "force"; reads / listings of Nintendo/, emummc/, backup/ and
 +//   config/nx-autodev/ too (fileGet <path> force, fileList <dir> force).
 +// 0.3.3:
-+//   screenClass                  -> "CLASS black|start|home|dialog|other tile=<n|-1>" (theme-independent, light + dark)
++//   screenClass                  -> "CLASS black|start|home|dialog|picker|other tile=<n|-1>" (theme-independent, light + dark)
++//   launchTile <0-5> [R|none]    -> "OK pid=.. title=.. ms=.. override=0|1": HOME tile verified on the console, R held + A
++//                                   (title override -> hbmenu in application mode); refuses without input otherwise
 +//   auth <token>                 -> "OK" (required first when sdmc:/config/nx-autodev/token exists)
 +//   rebootCaps                   -> also reports kit=<version> auth=0|1 memory=0|1
 +//   Memory peek/poke/pointer/freeze commands answer "ERR memory commands disabled" unless
@@ -252,8 +254,8 @@ index 0000000..c2182c5
 +
 +// ---- theme-independent screen classes on the 160x90 grid (0.3.3). Rules measured on HOS 22.5 with the Basic White
 +// and Basic Black themes (Erista, 2026-12-01). The PC classifier (tools/swkit.py classify) uses the same rules.
-+enum { AXS_BLACK = 0, AXS_START = 1, AXS_HOME = 2, AXS_OTHER = 3, AXS_DIALOG = 4 };
-+static const char* const ax_cls_name[] = { "black", "start", "home", "other", "dialog" };
++enum { AXS_BLACK = 0, AXS_START = 1, AXS_HOME = 2, AXS_OTHER = 3, AXS_DIALOG = 4, AXS_PICKER = 5 };
++static const char* const ax_cls_name[] = { "black", "start", "home", "other", "dialog", "picker" };
 +static int ax_lum(int x, int y) {
 +    int gx = x / 8, gy = y / 8; if (gx >= ax_gw) gx = ax_gw - 1; if (gy >= ax_gh) gy = ax_gh - 1;
 +    const u8* p = ax_grid + ((size_t)gy * ax_gw + gx) * 3;
@@ -273,6 +275,11 @@ index 0000000..c2182c5
 +    // first: the dimmed HOME behind it still passes the HOME test.
 +    static const short D[5][2] = { {280, 240}, {1000, 240}, {640, 240}, {280, 410}, {1000, 410} };
 +    int dm; if (ax_spread(D, 5, &dm) <= 4 && abs(dm - ax_lum(640, 30)) >= 25) return AXS_DIALOG;
++    // Profile picker ("Who is using the software?"): uniform lower panel, separator row at y=389, blurred top (both themes).
++    static const short K[6][2] = { {100, 340}, {1200, 340}, {100, 620}, {1200, 620}, {400, 450}, {1000, 450} };
++    static const short N[3][2] = { {300, 389}, {640, 389}, {1000, 389} };
++    static const short KT[3][2] = { {640, 30}, {900, 250}, {1200, 120} };
++    int km, nm, tm; if (ax_spread(K, 6, &km) <= 4 && ax_spread(N, 3, &nm) <= 4 && abs(nm - km) >= 12) { ax_spread(KT, 3, &tm); if (abs(tm - km) >= 20) return AXS_PICKER; }
 +    // Start ("Press A" after boot / wake): uniform news column on the left, uniform darker-or-lighter panel on the right,
 +    // house icon in the middle of the panel. HOME (no column) and dimmed dialogs (non-uniform) fail it.
 +    static const short L[5][2] = { {16, 40}, {16, 300}, {16, 600}, {368, 300}, {368, 40} };
@@ -446,10 +453,48 @@ index 0000000..c2182c5
 +static int ax_cmd(int argc, char** argv)
 +{
 +    const char* c = argv[0];
-+    if (!strcmp(c, "screenClass")) {   // -> "CLASS black|start|home|dialog|other tile=<n|-1>" (theme-independent, see ax_classify)
++    if (!strcmp(c, "screenClass")) {   // -> "CLASS black|start|home|dialog|picker|other tile=<n|-1>" (theme-independent, see ax_classify)
 +        if (ax_grab()) { printf("ERR screenClass rc=%d\n", ax_rc); return 1; }
 +        int tile, cls = ax_classify(&tile);
 +        printf("CLASS %s tile=%d\n", ax_cls_name[cls], tile);
++        return 1;
++    }
++    if (!strcmp(c, "launchTile")) {   // launchTile <0-5> [R|none]: verified HOME tile -> (R held) + A, waits for the application
++        // HOS 18+ has no ns launch call for sysmodules (ns:dev LaunchApplication* ended at 17.0.1), so this is the HOME
++        // menu route done on the console: no input at all unless a fresh frame shows HOME with exactly that tile selected.
++        int want = argc > 1 ? atoi(argv[1]) : -1, holdR = !(argc > 2 && !strcmp(argv[2], "none"));
++        if (argc < 2 || argc > 3 || argv[1][0] < '0' || argv[1][0] > '5' || argv[1][1] || (argc == 3 && strcmp(argv[2], "R") && strcmp(argv[2], "none"))) {
++            printf("ERR launchTile <0-5> [R|none]\n"); return 1;
++        }
++        u64 pid = 0;
++        if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&pid)) && pid) { printf("ERR an application is running (close it first); no input sent\n"); return 1; }
++        int tile = -1, cls = AXS_OTHER;
++        for (int i = 0; i < 4; i++) {   // the tile highlight fades in after HOME appears
++            if (!ax_grab()) cls = ax_classify(&tile);
++            if (cls == AXS_HOME && tile == want) break;
++            svcSleepThread(500000000ull);
++        }
++        if (cls != AXS_HOME || tile != want) { printf("ERR not on HOME with tile %d selected (class %s tile=%d); no input sent\n", want, ax_cls_name[cls], tile); return 1; }
++        if (holdR) press(HidNpadButton_R);   // Atmosphere title override: R held while the program loads -> hbmenu, application mode
++        click(HidNpadButton_A);
++        u64 t0 = armGetSystemTick(), started = 0; pid = 0;
++        int picks = 0; u64 deadline = 8000, lastgrab = 0;
++        while (ax_ms(t0) < deadline) {
++            if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&pid)) && pid) { started = ax_ms(t0); break; }
++            if (picks < 2 && ax_ms(t0) - lastgrab >= 500) {   // the profile picker comes before the process: A there, R still held
++                lastgrab = ax_ms(t0); int tl;
++                if (!ax_grab() && ax_classify(&tl) == AXS_PICKER) { svcSleepThread(300000000ull); click(HidNpadButton_A); picks++; deadline = ax_ms(t0) + 8000; }
++            }
++            svcSleepThread(100000000ull);
++        }
++        if (holdR) {   // keep R until the process exists (+300 ms), at least 2 s like swkit's R+A
++            u64 until = started ? started + 300 : 0; if (until < 2000) until = 2000;
++            while (ax_ms(t0) < until) svcSleepThread(50000000ull);
++            release(HidNpadButton_R);
++        }
++        if (!pid) { printf("ERR no application started (picker presses %d; check the screen)\n", picks); return 1; }
++        u64 tid = 0; pminfoGetProgramId(&tid, pid);
++        printf("OK pid=%llu title=%016llx ms=%llu override=%d picker=%d\n", (unsigned long long)pid, (unsigned long long)tid, (unsigned long long)started, holdR, picks);
 +        return 1;
 +    }
 +    if (!strcmp(c, "pixelPeekBin")) {
@@ -849,7 +894,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..1971784 100644
+index 92e6283..02c8776 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -923,7 +968,7 @@ index 92e6283..1971784 100644
 +    //   rebootTo <entry> <list> [dry] [nounlock] [payload] [kipmatch=<s>] [hw=erista|mariko]   (Erista: plain spsmShutdown reboot when hekate autoboots that entry; payload = old bpc:ams route)
 +    if (!strcmp(argv[0], "rebootCaps"))
 +    {
-+        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%llu kit=0.4.0 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
++        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] uptime=%llu kit=0.4.1 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
 +        return 0;
 +    }
 +    if (!strcmp(argv[0], "rebootTo"))

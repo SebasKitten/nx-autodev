@@ -63,7 +63,7 @@ Screen classes (from the 160×90 block-colour grid). `home`, `start` and `dialog
 | `dialog` | dimmed screen with a box: NetLoader, close-software prompt, Sleep prompt, error dialogs |
 | `start` | "Press A" lock screen after boot / wake |
 | `lock3` | "press the same button three times" lock screen (rule not yet verified on hardware) |
-| `picker` | "Who is using the software?" (rule not yet verified on hardware) |
+| `picker` | "Who is using the software?" (both themes; the sysmodule detects it too) |
 | `dark` | black / very dark (display off, loading, crash) |
 | `other` | a game / your app / anything else |
 
@@ -75,7 +75,7 @@ Timing (Erista, Wi-Fi): command 10 ms, `screen` ~60 ms, `shot` ~65 ms. With stoc
 
 1. Build (`make` → `app.nro`); call `nxlinkStdio()` after `socketInitializeDefault()` so `printf` reaches the PC.
 2. `swkit run app.nro [args] --shot-every 10 --timeout 300`:
-   - checks the screen: hbmenu → use it; HOME with the launch tile selected → `R`+`A` (title override, full memory), waits for hbmenu, handles the profile picker with R+A; anything else → exit 5 (no blind navigation). `--close` closes a running title first (verified dialog).
+   - checks the screen: hbmenu → use it; HOME with the launch tile selected → `launchTile` on the console (0.4.1+: tile verified, R held, A, A on the picker) or `R`+`A` from the PC on older builds (title override, full memory), waits for hbmenu, handles the profile picker with R+A; anything else → exit 5 (no blind navigation). `--close` closes a running title first (verified dialog).
    - `Y` → NetLoader dialog verified → `nxlink -a <ip> -s app.nro args...`.
    - writes `stdio.log` + timed screenshots to the run folder; stops when nxlink exits or at `--timeout` (`--timeout-ok` for long runs).
 3. Watch / drive the app with `screen`, `press`, `stick`, `touch`, `wait`.

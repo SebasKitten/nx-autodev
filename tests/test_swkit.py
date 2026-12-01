@@ -68,7 +68,7 @@ class ClassifierTest(unittest.TestCase):
         "light_start": ("start", None), "dark_start": ("start", None),
         "light_home_tile0": ("home", 0), "light_home_tile1": ("home", 1), "dark_home_tile0": ("home", 0),
         "light_home_bar": ("home", None), "light_home_power": ("home", None),
-        "light_settings": ("other", None), "dark_settings": ("other", None), "light_sleep_dialog": ("dialog", None), "dark_sleep_dialog": ("dialog", None),
+        "light_settings": ("other", None), "dark_settings": ("other", None), "light_sleep_dialog": ("dialog", None), "dark_sleep_dialog": ("dialog", None), "light_picker": ("picker", None), "dark_picker": ("picker", None),
     }
 
     def test_real_screens(self):
@@ -194,6 +194,23 @@ class KitTest(unittest.TestCase):
 
 
 class KitOnlyTest(KitTest):
+    def test_launch_tile(self):
+        rgb = open(os.path.join(DATA, "screens", "light_home_tile1.rgb"), "rb").read()
+        mock_botbase.State.grid = (160, 90, rgb)
+        mock_botbase.State.inputs = []
+        try:
+            rc, r = self.sw("launch", "--tile", "0")   # wrong tile selected: refused on the console, nothing pressed
+            self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+            self.assertIn("tile 0", r["error"])
+            self.assertEqual(mock_botbase.State.inputs, [])
+            rc, r = self.sw("launch", "--tile", "1")
+            self.assertEqual(rc, 0, r)
+            self.assertEqual((r["title_id"], r["override"]), ("0100000000010000", True))
+            rc, r = self.sw("launch", "--tile", "1")   # an application runs now
+            self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+        finally:
+            mock_botbase.State.grid, mock_botbase.State.title = None, ""
+
     def test_sysinfo(self):
         rc, r = self.sw("sysinfo")
         self.assertEqual((rc, r["hw"]), (0, "mariko"), r)
