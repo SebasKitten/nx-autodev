@@ -1,7 +1,18 @@
 # Changelog
 
+## 0.3.0 (2026-12-01)
+Sysmodule (`exefs.nsp` SHA-256 `AFB253697115E0BE6AF03BC969204C031F2212019B5CDF9F58FF283617DB3291`, tested on Erista, HOS 22.5.0, Atmosphère 1.12.2):
+- Latency: replies flushed immediately, main loop sleep 50 → 5 ms, chunked hex output. Round trip 100 → 10 ms, screenshot 151 → 64 ms.
+- Screen recognition on the console: `screenGrid`, `pixelAt`, `screenHash`, `screenTiming` (DC-only JPEG decode, 160×90, 23 ms capture + 12 ms decode).
+- `pixelPeekBin` (binary JPEG), `sysinfo`, `fileList` / `fileGet` / `filePut` / `fileDel` (atomic writes, protected system folders).
+- Auto-unlock verified end to end (reboot to HOME with no script presses, ~35 s).
+- Raw-stream screen access (step 1) removed: refused with rc 0x668ce on retail units.
+PC:
+- `tools/swkit.py` replaces `switch_control.py`, `sbreboot.py` and the PowerShell scripts: one cross-platform CLI with screen classification, `wait`, `run` (HOME → hbmenu → NetLoader → nxlink), `close`, files, crash reports, leases, ALERT files, verified reboot + back-to-HOME, `install-sysmodule`, `bench`. Stock sys-botbase supported with fallbacks.
+- `tools/jpegdc.py`: bit-identical Python port of the decoder. `consoles.json` support. Mock rewritten (kit / `--stock`), 31 offline tests.
+
 ## 0.2.0 (2026-12-01)
-- Unlock flag folder renamed `sdmc:/config/bng40/` → `sdmc:/config/switch-autodev-kit/` (patch + rebuilt binary). No other code change.
+- Unlock flag folder renamed to `sdmc:/config/switch-autodev-kit/` (patch + rebuilt binary). No other code change. The first reboot from a 0.1.x build into 0.2.0+ skips the auto-unlock once (old and new folder differ).
 - `exefs.nsp` rebuilt from upstream 45b6a641 + `src/sys-botbase-v2.5-lowmem.patch` (devkitA64 GCC 16.1, libnx 4.12), SHA-256 `F6D2F64DFE6728706133278EF93E81DF8D8175E269FBC8DA519CB37ADAD6A232`. Not yet re-run on hardware.
 - Whole repository licensed GPL-3.0 (stated in README).
 

@@ -17,7 +17,7 @@ Normal commands after install (info, screenshot, click B) work; HOME unchanged.
 ## Findings
 1. **The raw screen stream (`capsscOpenRawScreenShotReadStream`) is unavailable**: `0x668ce` is the caps:sc "debug mode required" result. `capsscCaptureForDebug` (JPEG) works on the same console, the raw stream does not. Raw pixels from the capture service are therefore not an option on retail units without a debug-mode setting.
 2. **pixelPeekBin is not faster at HOME-sized frames.** Round trips are dominated by the sysmodule's main loop (`mainLoopSleepTime = 50` ms per poll iteration, plus the reply flush on the next line), not by the transfer size. Binary should matter more for large in-game frames (250–300 KB) and when the loop sleep is lowered (`configure mainLoopSleepTime`).
-3. **Rename transition**: the first reboot from a 0.1.x/reboot15 sysmodule into 0.2.0+ skips the one-shot unlock (old build writes `config/bng40/unlock_once`, new build reads `config/switch-autodev-kit/`). One-time effect; the reboot script's A fallback handled it.
+3. **Rename transition**: the first reboot from a 0.1.x/reboot15 sysmodule into 0.2.0+ skips the one-shot unlock (old build writes the flag to its old folder, new build reads `config/switch-autodev-kit/`). One-time effect; the reboot script's A fallback handled it.
 4. **Classifier bug**: the boot "Start" screen (left column with a red eShop tile) was classified `home-unselected` by `Get-HomeState`, because one probe point lands on the red tile. Fix in 0.3.0 together with the new classification.
 
 ## Consequences for 0.3.0

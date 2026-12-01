@@ -12,10 +12,10 @@ index 8f907d9..1b65a6e 100644
  
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..f0a05f1
+index 0000000..b166a35
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,268 @@
 +// autodev_ext.h - switch-autodev-kit commands (0.3.0). Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
@@ -94,7 +94,7 @@ index 0000000..f0a05f1
 +// ---- SD helpers
 +static int ax_sd_ok;
 +static int ax_sd(void) {
-+    if (!ax_sd_ok) { if (R_SUCCEEDED(fsdevMountSdmc())) ax_sd_ok = 1; }
++    if (!ax_sd_ok) { if (R_SUCCEEDED(fsInitialize()) && R_SUCCEEDED(fsdevMountSdmc())) ax_sd_ok = 1; }   // kept mounted (one fs session)
 +    return ax_sd_ok;
 +}
 +static int ax_path(const char* rel, char* out, size_t sz) {   // 1 = ok
@@ -175,8 +175,13 @@ index 0000000..f0a05f1
 +        return 1;
 +    }
 +    if (!strcmp(c, "sysinfo")) {
-+        char fw[0x20] = "?"; SetSysFirmwareVersion fv;
-+        if (R_SUCCEEDED(setsysGetFirmwareVersion(&fv))) snprintf(fw, sizeof fw, "%s", fv.display_version);
++        char fw[0x20]; SetSysFirmwareVersion fv;
++        u32 hv = hosversionGet();
++        snprintf(fw, sizeof fw, "%u.%u.%u", (unsigned)HOSVER_MAJOR(hv), (unsigned)HOSVER_MINOR(hv), (unsigned)HOSVER_MICRO(hv));
++        if (R_SUCCEEDED(setsysInitialize())) {   // __appInit closes set:sys after reading the version
++            if (R_SUCCEEDED(setsysGetFirmwareVersion(&fv))) snprintf(fw, sizeof fw, "%s", fv.display_version);
++            setsysExit();
++        }
 +        u64 ams = 0, hw = 99;
 +        if (R_SUCCEEDED(splInitialize())) { splGetConfig((SplConfigItem)65000, &ams); splGetConfig(SplConfigItem_HardwareType, &hw); splExit(); }
 +        u32 batt = 0; PsmChargerType ct = PsmChargerType_Unconnected; int have_psm = 0;
