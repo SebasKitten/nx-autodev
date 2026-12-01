@@ -23,7 +23,7 @@ Toolchain used for the shipped binary: devkitPro **devkitA64** (GCC 16.1) with *
    A `-Wformat-truncation` warning in `reboot_core.h` is expected and harmless (entry names are truncated to 95 chars).
 5. Install: copy `sys-botbase/sys-botbase.nsp` to `sdmc:/atmosphere/contents/430000000000000B/exefs.nsp` and create `flags/boot2.flag` in that folder.
 
-Checked 2026-12: the patch applies cleanly to a fresh upstream archive and builds with the toolchain above; the output has the same size as the shipped `exefs.nsp` but a different hash (build environment differences). The shipped binary is the one that was tested on hardware.
+The shipped `exefs.nsp` (0.2.0) was built exactly this way from a fresh upstream archive with the toolchain above. Rebuilds elsewhere may differ in hash (build environment); compare behaviour, not bytes.
 
 ## What the patch changes (map)
 

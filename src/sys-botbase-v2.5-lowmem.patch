@@ -56,14 +56,14 @@ index 92e6283..a7c472e 100644
  }
  
 +// ---- unlock_once (lowmem addition): one-shot boot unlock of the HOME "Press A" lock screen --------------------------------------
-+// Flag file sdmc:/config/bng40/unlock_once (written by rebootTo right before a reboot). Absent = no behaviour change.
++// Flag file sdmc:/config/switch-autodev-kit/unlock_once (written by rebootTo right before a reboot). Absent = no behaviour change.
 +// Present: delete it FIRST (a crash can never loop it), wait (<= 90 s) until qlaunch (HOME menu, program 0100000000001000) is running, settle
 +// 1.5 s, then press A through the existing hiddbg virtual controller (click()) every 1 s, at most `max` times (flag file text "max=N", default 3,
 +// hard cap 20). No cheap "past the lock screen" signal exists for an AppletType_None sysmodule, so the stop conditions are: an application
-+// process appeared (an extra A on HOME launches the selected tile), or the cap. Log: sdmc:/config/bng40/unlock_once.log (append).
++// process appeared (an extra A on HOME launches the selected tile), or the cap. Log: sdmc:/config/switch-autodev-kit/unlock_once.log (append).
 +// Runs inline on the main thread before the command loop (no extra thread, no allocation beyond the existing virtual-controller work buffer).
-+#define UNLOCK_FLAG "/config/bng40/unlock_once"
-+#define UNLOCK_LOG  "/config/bng40/unlock_once.log"
++#define UNLOCK_FLAG "/config/switch-autodev-kit/unlock_once"
++#define UNLOCK_LOG  "/config/switch-autodev-kit/unlock_once.log"
 +static void unlock_log(FsFileSystem* fs, const char* fmt, ...)
 +{
 +    char buf[160];
@@ -284,7 +284,7 @@ index 92e6283..a7c472e 100644
  
      flashLed();
  
-+    unlock_once();   // lowmem: no-op unless sdmc:/config/bng40/unlock_once exists
++    unlock_once();   // lowmem: no-op unless sdmc:/config/switch-autodev-kit/unlock_once exists
 +
      while (true)
      {
@@ -307,7 +307,7 @@ index 0000000..0762698
 @@ -0,0 +1,273 @@
 +// reboot_core.h - reboot logic of the custom sys-botbase build
 +// ("rebootTo" command, no applet launch needed). Nothing on the SD is modified except the
-+// optional sdmc:/config/bng40/unlock_once flag. Caller must have fsdevMountSdmc()'d. Formats follow hekate's public source (boot config ini, RTC reboot reason).
++// optional sdmc:/config/switch-autodev-kit/unlock_once flag. Caller must have fsdevMountSdmc()'d. Formats follow hekate's public source (boot config ini, RTC reboot reason).
 +#ifndef REBOOT_CORE_H
 +#define REBOOT_CORE_H
 +#include <switch.h>
@@ -468,11 +468,11 @@ index 0000000..0762698
 +
 +
 +// unlock-once flag: the custom sys-botbase presses A on the HOME lock screen once after the next boot
-+// when sdmc:/config/bng40/unlock_once exists (it deletes the flag first). Written only when every reboot check has passed.
++// when sdmc:/config/switch-autodev-kit/unlock_once exists (it deletes the flag first). Written only when every reboot check has passed.
 +static void write_unlock_flag(int nounlock) {
 +    if (nounlock) { printf("[reboot] nounlock=1: no unlock_once flag\n"); return; }
-+    mkdir("sdmc:/config", 0777); mkdir("sdmc:/config/bng40", 0777);
-+    FILE* f = fopen("sdmc:/config/bng40/unlock_once", "w");
++    mkdir("sdmc:/config", 0777); mkdir("sdmc:/config/switch-autodev-kit", 0777);
++    FILE* f = fopen("sdmc:/config/switch-autodev-kit/unlock_once", "w");
 +    if (!f) { printf("[reboot] unlock_once flag: cannot create (continuing)\n"); return; }
 +    fputs("max=3\n", f); fclose(f);
 +    printf("[reboot] unlock_once flag written\n");
