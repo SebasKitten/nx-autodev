@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jpegdc  # noqa: E402
 
-VERSION = "0.4.5"
+VERSION = "0.4.6"
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
@@ -321,7 +321,7 @@ def grab_grid(conn: Conn, kit=None):
 def classify(w, h, rgb, tile_count=6) -> dict:
     """Classify a 160x90 grid. Screens: dark (display off / black), hbmenu, dialog (dimmed + light box, e.g. NetLoader /
     close prompt), start ("Press A" screen after boot or wake), home (+ selected tile index), lock3 ("press the same
-    button three times", unverified), picker (profile selection, unverified), other (a game / app / settings / unknown).
+    button three times", Screen Lock on), picker (profile selection), other (a game / app / settings / unknown).
     start / home / tile use the sysmodule's theme-independent rules (screenClass), measured with the Basic White and
     Basic Black themes on HOS 22.5."""
     def px(x, y):
@@ -369,7 +369,14 @@ def classify(w, h, rgb, tile_count=6) -> dict:
                 res["tile"] = i
                 break
         return res
-    if lum(640, 266) < 80 and lum(558, 346) < 80 and lum(20, 300) > 200 and lum(200, 320) > 200 and lum(640, 100) > 200:
+    # Screen Lock ("Press the same button three times"; same rule as the sysmodule, measured on a Mariko, Basic White):
+    # uniform background, house icon (dark block + light window) inside a ring, three dot outlines at y=652.
+    b3s, b3 = spread(((100, 100), (1180, 100), (100, 500), (1180, 500), (400, 346), (880, 346), (640, 200), (640, 30)))
+    h3s, h3 = spread(((624, 328), (656, 328), (616, 370), (664, 370)))
+    if (b3s <= 4 and h3s <= 10 and abs(h3 - b3) >= 80 and abs(lum(632, 348) - b3) <= 25
+            and abs(lum(620, 652) - b3) <= 6 and abs(lum(660, 652) - b3) <= 6
+            and all(abs(lum(x, y) - b3) >= 80 for x, y in ((576, 288), (696, 288), (560, 368), (712, 368)))
+            and all(abs(lum(x, 652) - b3) >= 25 for x in (600, 640, 680))):
         return dict(res, screen="lock3")
     bot = lum(640, 700)
     if 90 <= top < 195 and mid > 210 and bot > 210:
@@ -681,8 +688,8 @@ def to_home(cfg, tile=0, any_home=False, unlock_armed=True, timeout=240, frames_
     st = {"screen": "none", "tile": None}
     start_seen = home_wrong = None
     n_a = n_home = n_picker = 0
-    lock_done = False
-    last_a = last_home = 0.0
+    n_lock = 0
+    last_a = last_home = last_lock = 0.0
     i = 0
     hist = []
     while time.monotonic() - t0 < timeout:
@@ -721,11 +728,12 @@ def to_home(cfg, tile=0, any_home=False, unlock_armed=True, timeout=240, frames_
                         log(f"start screen: ZR ({n_a})")
                         time.sleep(0.7)
                         continue
-                elif scr == "lock3" and not lock_done:
-                    press(c, "ZR", times=3, gap_ms=250)
-                    lock_done = True
-                    log("lock screen: ZR x3")
-                    time.sleep(3)
+                elif scr == "lock3" and n_lock < 3 and time.monotonic() - last_lock >= 3:
+                    press(c, "ZR", times=3, gap_ms=300)   # Screen Lock: the same button three times
+                    n_lock += 1
+                    last_lock = time.monotonic()
+                    log(f"Screen Lock: ZR x3 ({n_lock})")
+                    time.sleep(1.5)
                     continue
                 elif scr == "picker" and n_picker < 3:
                     hold_click(c, "R", "A", 2000)

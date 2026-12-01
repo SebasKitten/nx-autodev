@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.6 (2026-12-01)
+Sysmodule `exefs.nsp` SHA-256 `474DE60E38C1FFEC6A1C58E446B37F86572A0AC46876917E554C81BA49297ADB` (Mariko OLED and Erista):
+- Screen Lock ("Press the same button three times") is handled. New screen class `lock3` (sysmodule `screenClass` and swkit `classify`; the old PC rule never matched the real screen). The auto-unlock presses ZR ×3, 300 ms apart, on it. Before, it stopped ("past the Start screen") and the console went back to sleep ~10 s later. Measured on the OLED with Screen Lock on: HOME 20.6 s after boot without PC presses. `swkit reboot` does the same (ZR ×3, up to 3 tries).
+- Boot options re-tested on the OLED with 0.4.6:
+  - entry 1 (RTC reason written and read back): back after 39 s;
+  - entry 2 = autoboot (plain reboot): back after 37 s;
+  - guard refusals: kip missing, entry not found, list 1 not present, kipmatch on entry 0.
+- swkit 0.4.6; `tests/data/screens/light_lock3.rgb` fixture.
+
 ## 0.4.5 (2026-12-01)
 Sysmodule `exefs.nsp` SHA-256 `0B52FC9D32C40B8A577F313681C1A7296672E5E859D7841F273D6CDAC7A6E59D` (Mariko OLED and Erista):
 - Mariko: `rebootTo N` where N is hekate's autoboot entry reboots plainly (no RTC reboot-reason write), same as entry 0. Verified on the OLED (entry 2 = autoboot): back after 38 s, sysmodule unlock to HOME 20 s later without PC presses.

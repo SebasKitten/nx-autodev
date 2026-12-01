@@ -37,7 +37,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.4.5`: `exefs.nsp` SHA-256 `0B52FC9D32C40B8A577F313681C1A7296672E5E859D7841F273D6CDAC7A6E59D`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.4.6`: `exefs.nsp` SHA-256 `474DE60E38C1FFEC6A1C58E446B37F86572A0AC46876917E554C81BA49297ADB`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy `sd/` to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -48,7 +48,7 @@ Build `0.4.5`: `exefs.nsp` SHA-256 `0B52FC9D32C40B8A577F313681C1A7296672E5E859D7
    - `question`: set when the choice is the user's (e.g. no autoboot and several usable entries). **Ask the user, then run `setup --entry N [--list L]`.** `warnings` lists things the user must fix (e.g. a missing reboot payload).
 3. `swkit --host IP setup --save NAME` writes host and reboot settings to `consoles.json`. From then on: `--console NAME`.
 4. Optional, recommended on shared networks: an access token (see Security).
-5. Console settings for unattended use: Auto-Sleep **Never**, charger connected, fixed IP (DHCP reservation), HOME lock ("press the same button three times") off. Put the game whose tile opens hbmenu via title override (R held) on HOME tile 0, or set `tile`.
+5. Console settings for unattended use: Auto-Sleep **Never**, charger connected, fixed IP (DHCP reservation), Screen Lock ("press the same button three times") may stay on: the unlock handles it (0.4.6+). Put the game whose tile opens hbmenu via title override (R held) on HOME tile 0, or set `tile`.
 
 `consoles.json` (current folder, `$SWITCH_CONSOLES`, or `~/.config/nx-autodev/`):
 ```json
@@ -101,7 +101,7 @@ Measured on an Erista over Wi-Fi: command 10 ms, screenshot 64 ms, screen grid 5
   - **Chain** (Erista): refused when `reboot_payload.bin` is missing, when `power_menu_reboot_function` is not `payload`, or when the payload is hekate without an autoboot entry. `--chain-ok` for consoles booted by a modchip.
   - **Kip** (opt-in): with `kipmatch` set, the target entry must load a kip whose path contains it.
 - Confirmed only when the command's connection dies **and** the uptime afterwards is lower than the time since the command.
-- **Auto-unlock** (no PC presses needed): the sysmodule writes `config/nx-autodev/unlock_once` before rebooting. After boot it classifies the screen from its layout every 2 s (same rules for Basic White and Basic Black): black → HOME click to wake; Start screen → **ZR** (any button unlocks; ZR does nothing on HOME or in dialogs, so a misread frame cannot launch a tile or confirm a prompt); HOME → done. It stops on HOME, when an application starts, or after 200 s, and logs to `unlock_once.log`. Typically 12–16 s after the system menu starts.
+- **Auto-unlock** (no PC presses needed): the sysmodule writes `config/nx-autodev/unlock_once` before rebooting. After boot it classifies the screen from its layout every 2 s (same rules for Basic White and Basic Black): black → HOME click to wake; Start screen → **ZR**, Screen Lock screen → **ZR ×3** (any button unlocks; ZR does nothing on HOME or in dialogs, so a misread frame cannot launch a tile or confirm a prompt); HOME → done. It stops on HOME, when an application starts, or after 200 s, and logs to `unlock_once.log`. Typically 12–16 s after the system menu starts.
 - `swkit reboot` then waits for HOME with the launch tile (ZR on Start frames, R+A on the profile picker, HOME on a dark screen), keeps the frames, and writes an ALERT file if it does not get there.
 
 ### Protocol (TCP 6000)
