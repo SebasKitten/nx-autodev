@@ -1361,6 +1361,8 @@ def ensure_mux():
     try:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:   # same options as nxmux, so TIME_WAIT leftovers are not mistaken for another program
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         probe.bind(("0.0.0.0", port))
     except OSError:
         return False, f"TCP {port} is held by another program (an old-style `nxlink -s`?); app stdio will not be captured"
