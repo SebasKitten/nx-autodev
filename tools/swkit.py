@@ -26,8 +26,8 @@ import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.5.1"
-MIN_KIT = (0, 5, 1)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
+VERSION = "0.5.2"
+MIN_KIT = (0, 5, 2)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
@@ -1183,7 +1183,7 @@ def cmd_rm(cfg, args):
         ln = c.query(f"fileDel {sd_path(args.remote)}" + (" force" if args.force else ""))
     if not ln.startswith("OK"):
         raise SwkitError(ln)
-    return {"ok": True, "removed": args.remote}
+    return {"ok": True, "removed": args.remote, "dir": ln == "OK dir"}
 
 
 def cmd_crashes(cfg, args):
@@ -2328,7 +2328,7 @@ def build_parser():
     p.add_argument("--delete", action="store_true", help="also delete remote files that are not in the local folder")
     p.add_argument("--dry", action="store_true", help="list what would be uploaded / deleted")
     p.add_argument("--force", action="store_true", help="allow protected folders")
-    p = sp.add_parser("rm", help="delete an SD file")
+    p = sp.add_parser("rm", help="delete an SD file or an empty folder")
     p.add_argument("remote")
     p.add_argument("--force", action="store_true")
     p = sp.add_parser("crashes", help="list (and fetch) the newest Atmosphere crash reports")

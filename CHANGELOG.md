@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2 (2026-12-02)
+Sysmodule `exefs.nsp` SHA-256 `374D5F50AB69B4742E0622DBA6631FCD751F37206A8A83A8F58EC91F5F2035D3`.
+- `fileDel` / `swkit rm` also delete an empty folder (reply `OK dir`; `rm` reports `"dir": true`). Non-empty folders are refused, never deleted recursively; protected paths still need `force`.
+- swkit requires the sysmodule at 0.5.2.
+
 ## 0.5.1 (2026-12-02)
 Cleanup after a full code review; stock sys-botbase support dropped; large transfers fixed. Sysmodule `exefs.nsp` SHA-256 `57368D3DFBD74DC551945DF065E88F960714F0EA6C520BFD66BFD078BAA106DA`.
 

@@ -289,6 +289,19 @@ class KitTest(KitBase):
         self.assertIn(b"protected", data)
         self.assertIn(b"connection closed", data)
 
+    def test_rm_empty_folder(self):
+        os.makedirs(os.path.join(self.tmp, "sd", "switch", "gone dir", "inner"), exist_ok=True)
+        rc, r = self.sw("rm", "switch/gone dir")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("not empty", r["error"])
+        rc, r = self.sw("rm", "switch/gone dir/inner")
+        self.assertEqual((rc, r["dir"]), (0, True), r)
+        rc, r = self.sw("rm", "switch/gone dir")
+        self.assertEqual(rc, 0, r)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "sd", "switch", "gone dir")))
+        rc, r = self.sw("rm", "atmosphere")
+        self.assertIn("protected", r["error"])
+
     def test_put_reports_device_timing(self):
         src = os.path.join(self.tmp, "t.bin")
         open(src, "wb").write(bytes(300000))
@@ -733,15 +746,15 @@ class UnreachableTest(unittest.TestCase):
 
 class OldKitTest(KitBase):
     def tearDown(self):
-        mock_botbase.State.kit = "0.5.1"
+        mock_botbase.State.kit = "0.5.2"
         swkit._KIT.clear()
 
     def test_old_sysmodule_refused(self):
-        mock_botbase.State.kit = "0.5.0"
+        mock_botbase.State.kit = "0.5.1"
         swkit._KIT.clear()
         rc, r = self.sw("sysinfo")
         self.assertEqual(rc, swkit.EXIT_REFUSED, r)
-        self.assertIn("0.5.1", r["error"])
+        self.assertIn("0.5.2", r["error"])
         rc, r = self.sw("info")   # info still answers and says it is unsupported
         self.assertEqual((rc, r["supported"]), (0, False), r)
 

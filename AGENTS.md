@@ -87,7 +87,7 @@ Timing: a command takes ~10 ms, `screen` ~60 ms, `shot` ~65 ms. Poll no faster t
 3. Drive the app with `screen`, `press`, `stick`, `touch`, `wait`, or a macro (section 7).
 4. The app exits itself, or `swkit close`.
 
-Files: `swkit sync build/sd switch/myapp` uploads only changed files (size, then SHA-256 on the console; a per-console manifest skips re-hashing files unchanged since the last sync). `--verify` re-hashes everything, `--delete` removes remote files that are not local. Single files: `swkit put local switch/myapp/`; back with `swkit get REMOTE LOCAL` (streamed to `LOCAL.part`, renamed when complete; any size). Paths may contain spaces. List / delete: `ls`, `rm`. Crash reports outside `run`: `swkit crashes --fetch DIR`, then `swkit symbolize REPORT --elf app.elf`.
+Files: `swkit sync build/sd switch/myapp` uploads only changed files (size, then SHA-256 on the console; a per-console manifest skips re-hashing files unchanged since the last sync). `--verify` re-hashes everything, `--delete` removes remote files that are not local. Single files: `swkit put local switch/myapp/`; back with `swkit get REMOTE LOCAL` (streamed to `LOCAL.part`, renamed when complete; any size). Paths may contain spaces. List / delete: `ls`, `rm` (a file, or an empty folder; never recursive). Crash reports outside `run`: `swkit crashes --fetch DIR`, then `swkit symbolize REPORT --elf app.elf`.
 
 Homebrew in application mode gets CPU cores 0-2. Core 3 is shared with the system, including this sysmodule, and can stall for seconds.
 
