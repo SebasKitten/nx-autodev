@@ -390,6 +390,114 @@ class KitOnlyTest(KitTest):
         self.assertIn("grid", r["results"])
 
 
+FAKE_NXLINK = r'''
+import os, socket, sys, time
+print("Sending app.nro, 1234 bytes", flush=True)
+print("starting server", flush=True)
+s = socket.create_connection(("127.0.0.1", int(os.environ["SWITCH_NXMUX_PORT"])))
+for i in range(3):
+    s.sendall(b"app line %d\n" % i)
+    time.sleep(0.05)
+s.close()
+print("bind: Only one usage of each socket address", flush=True)
+sys.exit(1)
+'''
+
+
+def free_port():
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class MuxTest(unittest.TestCase):
+    """PC-wide nxlink stdio mux: routing by console IP, control channel, `swkit run` in mux mode."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.env = {"SWITCH_KIT_STATE": os.path.join(cls.tmp, "state"), "SWITCH_OWNER": "tester",
+                   "SWITCH_NXMUX_PORT": str(free_port())}
+
+    def setUp(self):
+        self.old = dict(os.environ)
+        os.environ.update(self.env)
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.old)
+
+    @classmethod
+    def tearDownClass(cls):
+        run(["mux", "stop"], cls.env)
+
+    def wait_closed(self, ip, timeout=5):
+        import time
+        p = os.path.join(self.env["SWITCH_KIT_STATE"], "nxmux", ip + ".closed")
+        t = time.time()
+        while time.time() - t < timeout:
+            if os.path.exists(p):
+                return open(p, encoding="utf-8").read().strip()
+            time.sleep(0.05)
+        return None
+
+    def test_routing_and_status(self):
+        import socket
+        ok, info = swkit.ensure_mux()
+        self.assertTrue(ok, info)
+        self.assertTrue(swkit.ensure_mux()[0])            # second caller (another session) reuses it
+        d = swkit.mux_dir()
+        logs = {}
+        ips = ["127.0.0.1"]
+        try:                                             # a second loopback address = a second console
+            t = socket.socket()
+            t.bind(("127.0.0.2", 0))
+            t.close()
+            ips.append("127.0.0.2")
+        except OSError:
+            pass
+        for ip in ips:
+            logs[ip] = os.path.join(self.tmp, "stdio-%s.log" % ip)
+            (d / (ip + ".target")).write_text(logs[ip], encoding="utf-8")
+        for ip in ips:
+            s = socket.socket()
+            s.bind((ip, 0))
+            s.connect(("127.0.0.1", swkit.mux_port()))
+            s.sendall(("hello from %s\n" % ip).encode())
+            s.close()
+            self.assertEqual(self.wait_closed(ip), logs[ip])
+        for ip in ips:
+            self.assertEqual(open(logs[ip], encoding="utf-8").read(), "hello from %s\n" % ip)
+        rc, r = run(["mux"], self.env)
+        self.assertEqual(rc, 0, r)
+        self.assertTrue(r["running"])
+        self.assertEqual(r["registered"]["127.0.0.1"], {"log": logs["127.0.0.1"], "closed": True})
+
+    def test_run_through_mux(self):
+        srv, port = mock_botbase.start_in_thread(jpeg=open(os.path.join(DATA, "testsrc_420.jpg"), "rb").read())
+        fake = os.path.join(self.tmp, "fake_nxlink.py")
+        open(fake, "w").write(FAKE_NXLINK)
+        nro = os.path.join(self.tmp, "app.nro")
+        open(nro, "wb").write(b"NRO0")
+        saved = swkit.ensure_hbmenu, swkit.classify
+        swkit.ensure_hbmenu = lambda *a: {"screen": "hbmenu"}
+        swkit.classify = lambda *a, **k: {"screen": "dialog", "tile": None}   # NetLoader dialog after Y
+        try:
+            rc, r = run(["--host", "127.0.0.1", "--port", str(port), "run", nro, "--timeout", "20",
+                         "--out", os.path.join(self.tmp, "run1")], dict(self.env, NXLINK=fake))
+        finally:
+            swkit.ensure_hbmenu, swkit.classify = saved
+            srv.shutdown()
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(r["stdio"], "mux")
+        self.assertTrue(r["stdio_connected"])
+        self.assertEqual(r["log_tail"], ["app line 0", "app line 1", "app line 2"])
+        self.assertFalse(os.path.exists(os.path.join(self.env["SWITCH_KIT_STATE"], "nxmux", "127.0.0.1.target")))
+
+
 class AuthTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

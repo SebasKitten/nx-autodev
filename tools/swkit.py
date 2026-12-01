@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jpegdc  # noqa: E402
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
@@ -1304,19 +1304,102 @@ def cmd_recover(cfg, args):
     raise SwkitError("capture still failing", EXIT_ERR, pressed=tried)
 
 
-def find_nxlink():
+def find_nxlink() -> list:
+    """Command prefix for nxlink ($NXLINK may point at a .py stand-in, used by the offline tests)."""
     if os.environ.get("NXLINK"):
-        return os.environ["NXLINK"]
+        p = os.environ["NXLINK"]
+        return [sys.executable, p] if p.endswith(".py") else [p]
     for n in ("nxlink", "nxlink.exe"):
         for d in os.environ.get("PATH", "").split(os.pathsep):
             if d and Path(d, n).is_file():
-                return str(Path(d, n))
+                return [str(Path(d, n))]
     dkp = os.environ.get("DEVKITPRO", "/opt/devkitpro")
     for n in ("nxlink", "nxlink.exe"):
         p = Path(dkp) / "tools" / "bin" / n
         if p.is_file():
-            return str(p)
+            return [str(p)]
     raise SwkitError("nxlink not found (install devkitPro switch-tools, or set NXLINK)", EXIT_USAGE)
+
+
+# ---------------------------------------------------------------- nxlink stdio mux (several consoles / sessions)
+
+def mux_port() -> int:
+    return int(os.environ.get("SWITCH_NXMUX_PORT", "28771"))   # libnx's fixed port; override only for tests
+
+
+def mux_dir() -> Path:
+    d = state_dir() / "nxmux"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def mux_ping(port=None, timeout=1.0):
+    """'NXMUX 1 pid=..' when an nxmux listens on the port, else None."""
+    try:
+        with socket.create_connection(("127.0.0.1", port or mux_port()), timeout=timeout) as s:
+            s.sendall(b"NXMUX?\n")
+            s.settimeout(timeout)
+            r = s.recv(64).decode("ascii", "replace").strip()
+            return r if r.startswith("NXMUX") else None
+    except OSError:
+        return None
+
+
+def ensure_mux():
+    """Make sure the PC-wide stdio mux runs. Returns (True, info) or (False, reason)."""
+    port = mux_port()
+    r = mux_ping(port)
+    if r:
+        return True, r
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        probe.bind(("0.0.0.0", port))
+    except OSError:
+        return False, f"TCP {port} is held by another program (an old-style `nxlink -s`?); app stdio will not be captured"
+    finally:
+        probe.close()
+    cmd = [sys.executable, "-I", str(Path(__file__).resolve().with_name("nxmux.py")), "--dir", str(mux_dir()),
+           "--port", str(port)]
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
+    if os.name == "nt":
+        kw["creationflags"] = 0x08000000 | 0x00000200   # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    subprocess.Popen(cmd, **kw)
+    for _ in range(50):
+        time.sleep(0.1)
+        r = mux_ping(port, 0.5)
+        if r:
+            return True, r
+    return False, "nxmux did not start (see mux.log in the state folder)"
+
+
+def cmd_mux(cfg, args):
+    port = mux_port()
+    if args.action == "stop":
+        if not mux_ping(port):
+            return {"ok": True, "running": False}
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
+            s.sendall(b"NXMUX STOP\n")
+        for _ in range(30):
+            time.sleep(0.1)
+            if not mux_ping(port, 0.3):
+                return {"ok": True, "running": False, "stopped": True}
+        raise SwkitError("nxmux still answers after STOP", EXIT_ERR)
+    if args.action == "start":
+        ok, info = ensure_mux()
+        if not ok:
+            raise SwkitError(info, EXIT_ERR)
+    d = mux_dir()
+    regs = {}
+    for f in sorted(d.glob("*.target")):
+        ip = f.name[:-len(".target")]
+        closed = d / f"{ip}.closed"
+        regs[ip] = {"log": f.read_text(encoding="utf-8-sig").strip(), "closed": closed.exists()}
+    r = mux_ping(port)
+    return {"ok": True, "running": bool(r), "info": r, "port": port, "dir": str(d), "registered": regs}
 
 
 def close_title(c):
@@ -1396,14 +1479,49 @@ def cmd_run(cfg, args):
             if st["screen"] != "dialog":
                 raise SwkitError(f"NetLoader dialog not seen after Y (screen {st['screen']})", EXIT_REFUSED)
         logf = run_dir / "stdio.log"
-        cmd = [nx, "-a", cfg["host"]] + ([] if args.no_stdio else ["-s"]) + [str(nro)] + list(args.nro_args)
-        log("running", " ".join(cmd))
+        mode = "none" if args.no_stdio else args.stdio
+        mux_note = None
+        target = closed = None
+        if mode == "mux":
+            ok, info = ensure_mux()
+            if ok:
+                ip = socket.gethostbyname(cfg["host"])
+                target, closed = mux_dir() / f"{ip}.target", mux_dir() / f"{ip}.closed"
+                logf.write_bytes(b"")
+                if closed.exists():
+                    closed.unlink()
+                target.write_text(str(logf.resolve()), encoding="utf-8")
+            else:
+                mux_note = info
+                log("stdio mux unavailable:", info)
+                mode = "direct"
+        # The upload always uses -s (without it nxlink exits before the NRO is fully sent). In mux mode nxlink's own
+        # stdio server then fails to bind 28771 (expected) and the stream goes to the mux.
+        cmd = nx + ["-a", cfg["host"]] + ([] if mode == "none" else ["-s"]) + [str(nro)] + list(args.nro_args)
+        nxlog = run_dir / "nxlink.log" if mode == "mux" else logf
+        log("running", " ".join(cmd), f"(stdio: {mode})")
         t0 = time.monotonic()
         shots = []
-        with open(logf, "wb") as lf:
+
+        def mux_done():
+            try:
+                return closed.read_text(encoding="utf-8").strip() == str(logf.resolve())
+            except OSError:
+                return False
+
+        upload_failed = False
+        with open(nxlog, "wb") as lf:
             p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT)
             next_shot = t0 + args.shot_every if args.shot_every else None
-            while p.poll() is None and time.monotonic() - t0 < args.timeout:
+            while time.monotonic() - t0 < args.timeout:
+                if mode == "mux":
+                    if mux_done():
+                        break
+                    if p.poll() is not None and "starting server" not in nxlog.read_text(encoding="utf-8", errors="replace"):
+                        upload_failed = True
+                        break
+                elif p.poll() is not None:
+                    break
                 time.sleep(0.5)
                 if next_shot and time.monotonic() >= next_shot:
                     next_shot += args.shot_every
@@ -1415,20 +1533,42 @@ def cmd_run(cfg, args):
                         shots.append(str(f))
                     except SwkitError as e:
                         log("screenshot failed:", e)
-            timed_out = p.poll() is None
-            if timed_out:
+            if mode == "mux":
+                timed_out = not (mux_done() or upload_failed)
+            else:
+                timed_out = p.poll() is None
+            if p.poll() is None:
                 p.terminate()
                 try:
                     p.wait(5)
                 except subprocess.TimeoutExpired:
                     p.kill()
-        text = logf.read_text(encoding="utf-8", errors="replace")
-        res = {"timed_out": timed_out, "exit": p.returncode, "s": round(time.monotonic() - t0, 1),
-               "log": str(logf.resolve()), "log_tail": text.splitlines()[-15:], "shots": shots,
-               "stdio_bind_failed": "Only one usage" in text or "Address already in use" in text}
+        if target is not None:
+            try:   # unregister, so a later unregistered stream from this console does not land in this log
+                if target.read_text(encoding="utf-8-sig").strip() == str(logf.resolve()):
+                    target.unlink()
+            except OSError:
+                pass
+        text = logf.read_text(encoding="utf-8", errors="replace") if logf.exists() else ""
+        nxtext = nxlog.read_text(encoding="utf-8", errors="replace")
+        res = {"timed_out": timed_out, "exit": p.returncode, "s": round(time.monotonic() - t0, 1), "stdio": mode,
+               "log": str(logf.resolve()), "log_tail": text.splitlines()[-15:], "shots": shots}
+        if mode == "mux":
+            res["nxlink_log"] = str(nxlog.resolve())
+            res["stdio_connected"] = mux_done() or bool(text)
+        else:
+            res["stdio_bind_failed"] = "Only one usage" in nxtext or "Address already in use" in nxtext
+        if mux_note:
+            res["mux_note"] = mux_note
+        if upload_failed:
+            res["log_tail"] = nxtext.splitlines()[-15:]
+            raise SwkitError(f"nxlink upload failed (exit {p.returncode}); see log_tail", EXIT_ERR, **res)
         if timed_out and not args.timeout_ok:
+            if mode == "mux" and not text:
+                res["hint"] = ("no stdio arrived: the app may not call nxlinkStdio(), or the PC firewall blocks inbound "
+                               "TCP 28771 for Python")
             raise SwkitError(f"run timeout after {args.timeout} s", EXIT_TIMEOUT, **res)
-        if not timed_out and p.returncode != 0:
+        if mode != "mux" and not timed_out and p.returncode != 0:
             raise SwkitError(f"nxlink failed (exit {p.returncode}); see log_tail", EXIT_ERR, **res)
         return {"ok": True, **res}
     finally:
@@ -1616,8 +1756,12 @@ def build_parser():
     p.add_argument("--timeout", type=float, default=300)
     p.add_argument("--timeout-ok", action="store_true", help="a timeout is not an error (long-running apps)")
     p.add_argument("--shot-every", type=float, default=0, help="screenshot every N s")
-    p.add_argument("--no-stdio", action="store_true")
+    p.add_argument("--stdio", choices=("mux", "direct", "none"), default="mux",
+                   help="mux (default): shared PC-wide listener, safe with several consoles/sessions; direct: nxlink's own server")
+    p.add_argument("--no-stdio", action="store_true", help="same as --stdio none")
     p.add_argument("--out", help="run folder (log, screenshots)")
+    p = sp.add_parser("mux", help="PC-wide nxlink stdio listener used by `run`: status | start | stop")
+    p.add_argument("action", nargs="?", default="status", choices=("status", "start", "stop"))
     sp.add_parser("close", help="close the running title (HOME, X, verified close dialog, A)")
     p = sp.add_parser("launch", help="launch the HOME tile on the console (0.4.1+): verifies HOME + tile, R held + A -> hbmenu")
     p.add_argument("--tile", type=int, help="tile index 0-5 (default: consoles.json 'tile', else 0)")
@@ -1636,7 +1780,7 @@ COMMANDS = {
     "hash": cmd_hash, "wait": cmd_wait, "press": cmd_press, "stick": cmd_stick, "touch": cmd_touch, "ls": cmd_ls,
     "get": cmd_get, "put": cmd_put, "sync": cmd_sync, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
     "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "setup": cmd_setup, "install-sysmodule": cmd_install,
-    "bench": cmd_bench,
+    "bench": cmd_bench, "mux": cmd_mux,
 }
 
 
@@ -1644,7 +1788,7 @@ def main(argv=None):
     ap = build_parser()
     args = ap.parse_args(argv)
     try:
-        cfg = resolve_console(args)
+        cfg = {"name": None} if args.cmd == "mux" else resolve_console(args)   # mux is PC-wide, no console
         global _TOKEN
         _TOKEN = args.token or os.environ.get("SWITCH_TOKEN") or cfg.get("token") or None
         out = COMMANDS[args.cmd](cfg, args)
