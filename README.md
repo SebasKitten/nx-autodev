@@ -37,7 +37,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.4.2`: `exefs.nsp` SHA-256 `E88EE1797F49B63AACBCDD2F40B8E3267D827DCD740E1C27E5307A2AA54331B6`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.4.5`: `exefs.nsp` SHA-256 `0B52FC9D32C40B8A577F313681C1A7296672E5E859D7841F273D6CDAC7A6E59D`. Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy `sd/` to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -94,7 +94,7 @@ Measured on an Erista over Wi-Fi: command 10 ms, screenshot 64 ms, screen grid 5
 
 ### Remote reboot
 - `entry 0` = plain reboot: hekate boots its autoboot entry (or Atmosphère boots directly from a non-hekate reboot payload). This is the default; `swkit setup` tells you whether it is safe on this console.
-- `entry N` (1-based in file order, `[config]` excluded; `list` 0 = `bootloader/hekate_ipl.ini`, 1 = `bootloader/ini/*.ini`): Mariko writes hekate's RTC reboot reason (N ≤ 15). Erista always lands on hekate's autoboot entry, so N must be that entry (the payload route that could change it hung the sysmodule; `--payload` forces it).
+- `entry N` (1-based in file order, `[config]` excluded; `list` 0 = `bootloader/hekate_ipl.ini`, 1 = `bootloader/ini/*.ini`): Mariko does a plain reboot when N is hekate's autoboot entry, otherwise it writes hekate's RTC reboot reason (N ≤ 15). Erista always lands on hekate's autoboot entry, so N must be that entry (the payload route that could change it hung the sysmodule; `--payload` forces it).
 - Guards, checked on the console before anything is written:
   - **NAND**: the target entry must boot the NAND that is running (emuMMC stays emuMMC, sysMMC stays sysMMC). Running mode from Atmosphère (spl config 65007); target from `emummcforce=1` / `emummc_force_disable=1` in the entry, else `emummc/emummc.ini` `enabled`. `--nand-any` overrides.
   - **Stock**: an entry with `stock=1` is refused (no CFW, no remote access afterwards).
