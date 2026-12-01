@@ -11,8 +11,18 @@ It is built for automation: every command returns one machine-readable result. Y
 **Quick start**
 1. Download the zip from [Releases](https://github.com/SebasKitten/nx-autodev/releases), copy its `atmosphere/` folder to the root of your SD card and reboot the Switch.
 2. Get the PC tool: `git clone https://github.com/SebasKitten/nx-autodev`, or give your AI agent this repository's URL (Python 3.8+, nothing to install).
-3. `python tools/swkit.py --host <switch-ip> setup --save myswitch`, then `python tools/swkit.py --console myswitch doctor`.
-4. Use it: `... screen`, `... shot frame.jpg`, `... run myapp.nro`.
+3. Register the console once under a name of your choice (here `myswitch`), then check that everything is set up right:
+   ```
+   python tools/swkit.py --host 192.168.1.50 setup --save myswitch
+   python tools/swkit.py --console myswitch doctor
+   ```
+   Use your Switch's IP address (System Settings → Internet). `doctor` lists anything that still needs fixing.
+4. From then on, every command uses that name. For example:
+   ```
+   python tools/swkit.py --console myswitch shot frame.jpg      save a screenshot
+   python tools/swkit.py --console myswitch press B             press a button
+   python tools/swkit.py --console myswitch run myapp.nro       start your homebrew app, capture its output
+   ```
 
 Using an AI agent? Point it at [AGENTS.md](AGENTS.md) (also in the release zip): setup, safety rules, the dev loop and recovery in one file.
 
