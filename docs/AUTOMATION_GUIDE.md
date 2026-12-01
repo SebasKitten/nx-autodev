@@ -21,7 +21,7 @@ nxlink stdio server <───── TCP 28771 ───────────
 
 1. Atmosphère (+ hekate for remote reboot), sysMMC or emuMMC. Erista without a modchip: keep `atmosphere/reboot_payload.bin` and `power_menu_reboot_function=payload` (default).
 2. Copy `sd/` to the SD root, reboot. `swkit --host <ip> info` must show `"kit": true`.
-3. System Settings: Sleep Mode → Auto-Sleep **Never** (sleep drops Wi-Fi); keep the console charging. Fixed IP (router DHCP reservation). HOME lock ("press the same button three times") **off** for fully unattended reboots.
+3. System Settings: Sleep Mode → Auto-Sleep **Never** (sleep drops Wi-Fi); keep the console charging. Fixed IP (router DHCP reservation). Screen Lock ("press the same button three times") can stay on: the unlock presses ZR x3 on it (0.4.6+).
 4. Pick one installed game whose HOME tile launches hbmenu via title override (hold R). Keep it on the first tile; put its index in `consoles.json` (`tile`).
 5. `swkit --host <ip> setup`: reads the boot setup (hekate entries, NAND, autoboot, reboot payload) and recommends a reboot entry. If the JSON has a `question`, ask the user and rerun with `--entry N [--list L]`; fix anything in `warnings`. Then `setup --save NAME` writes `consoles.json` (`host`, `reboot_entry`, `reboot_list`, `hw`, `tile`; `kipmatch` / `chainok` only when given).
 6. Recommended: an access token. Put 8–64 printable characters in a local file, `swkit put token.txt config/nx-autodev/token --force`, reboot, then pass it as `"token"` in consoles.json or `SWITCH_TOKEN`. Memory peek/poke stay off unless you create `config/nx-autodev/allow_memory`. Details: README "Security".
@@ -62,7 +62,7 @@ Screen classes (from the 160×90 block-colour grid). `home`, `start` and `dialog
 | `hbmenu` | homebrew menu |
 | `dialog` | dimmed screen with a box: NetLoader, close-software prompt, Sleep prompt, error dialogs |
 | `start` | "Press A" lock screen after boot / wake |
-| `lock3` | "press the same button three times" lock screen (rule not yet verified on hardware) |
+| `lock3` | Screen Lock: "press the same button three times" (measured on a Mariko, Basic White; the sysmodule detects it too) |
 | `picker` | "Who is using the software?" (both themes; the sysmodule detects it too) |
 | `dark` | black / very dark (display off, loading, crash) |
 | `other` | a game / your app / anything else |

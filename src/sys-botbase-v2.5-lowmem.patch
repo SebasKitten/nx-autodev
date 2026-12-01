@@ -12,11 +12,11 @@ index 8f907d9..1b65a6e 100644
  
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..2ff8fe8
+index 0000000..3dfa0a1
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,682 @@
-+// autodev_ext.h - nx-autodev commands (0.4.5; called switch-autodev-kit before). Included by main.c after g_cap_buf / CAP_SIZE.
+@@ -0,0 +1,703 @@
++// autodev_ext.h - nx-autodev commands (0.4.6; called switch-autodev-kit before). Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
 +//
@@ -42,7 +42,7 @@ index 0000000..2ff8fe8
 +//   boot.dat, boot.ini, exosphere.ini, hbmenu.nro need "force"; reads / listings of Nintendo/, emummc/, backup/ and
 +//   config/nx-autodev/ too (fileGet <path> force, fileList <dir> force).
 +// 0.3.3:
-+//   screenClass                  -> "CLASS black|start|home|dialog|picker|other tile=<n|-1>" (theme-independent, light + dark)
++//   screenClass                  -> "CLASS black|start|home|dialog|picker|lock3|other tile=<n|-1>" (theme-independent, light + dark)
 +//   launchTile <0-5> [R|none]    -> "OK pid=.. title=.. ms=.. override=0|1": HOME tile verified on the console, R held + A
 +//                                   (title override -> hbmenu in application mode); refuses without input otherwise
 +//   auth <token>                 -> "OK" (required first when sdmc:/config/nx-autodev/token exists)
@@ -254,8 +254,8 @@ index 0000000..2ff8fe8
 +
 +// ---- theme-independent screen classes on the 160x90 grid (0.3.3). Rules measured on HOS 22.5 with the Basic White
 +// and Basic Black themes (Erista, 2026-12-01). The PC classifier (tools/swkit.py classify) uses the same rules.
-+enum { AXS_BLACK = 0, AXS_START = 1, AXS_HOME = 2, AXS_OTHER = 3, AXS_DIALOG = 4, AXS_PICKER = 5 };
-+static const char* const ax_cls_name[] = { "black", "start", "home", "other", "dialog", "picker" };
++enum { AXS_BLACK = 0, AXS_START = 1, AXS_HOME = 2, AXS_OTHER = 3, AXS_DIALOG = 4, AXS_PICKER = 5, AXS_LOCK3 = 6 };
++static const char* const ax_cls_name[] = { "black", "start", "home", "other", "dialog", "picker", "lock3" };
 +static int ax_lum(int x, int y) {
 +    int gx = x / 8, gy = y / 8; if (gx >= ax_gw) gx = ax_gw - 1; if (gy >= ax_gh) gy = ax_gh - 1;
 +    const u8* p = ax_grid + ((size_t)gy * ax_gw + gx) * 3;
@@ -298,6 +298,19 @@ index 0000000..2ff8fe8
 +            if (p[1] - p[0] >= 30 && p[2] - p[0] >= 30 && p[1] >= 120) { *tile = i; break; }
 +        }
 +        return AXS_HOME;
++    }
++    // Screen Lock ("Press the same button three times", 0.4.6; measured on a Mariko with Basic White): uniform background,
++    // house icon (dark block with a light window) inside a ring, three dot outlines at y=652. Relative to the background.
++    static const short B3[8][2] = { {100, 100}, {1180, 100}, {100, 500}, {1180, 500}, {400, 346}, {880, 346}, {640, 200}, {640, 30} };
++    static const short H3[4][2] = { {624, 328}, {656, 328}, {616, 370}, {664, 370} };
++    static const short G3[4][2] = { {576, 288}, {696, 288}, {560, 368}, {712, 368} };
++    static const short P3[3][2] = { {600, 652}, {640, 652}, {680, 652} };
++    int b3, h3; if (ax_spread(B3, 8, &b3) <= 4 && ax_spread(H3, 4, &h3) <= 10 && abs(h3 - b3) >= 80 && abs(ax_lum(632, 348) - b3) <= 25 &&
++                    abs(ax_lum(620, 652) - b3) <= 6 && abs(ax_lum(660, 652) - b3) <= 6) {
++        int ok = 1;
++        for (int i = 0; i < 4; i++) if (abs(ax_lum(G3[i][0], G3[i][1]) - b3) < 80) ok = 0;
++        for (int i = 0; i < 3; i++) if (abs(ax_lum(P3[i][0], P3[i][1]) - b3) < 25) ok = 0;
++        if (ok) return AXS_LOCK3;
 +    }
 +    return AXS_OTHER;
 +}
@@ -365,9 +378,17 @@ index 0000000..2ff8fe8
 +    }
 +    if (cls == AXS_START) {
 +        ax_un.other = 0;
-+        if (ax_un.pressed >= ax_un.maxp) { ax_unlock_end("A press cap reached on the Start screen"); return; }
++        if (ax_un.pressed >= ax_un.maxp) { ax_unlock_end("press cap reached on the Start screen"); return; }
 +        click(HidNpadButton_ZR); ax_un.pressed++;   // 0.4.0: ZR unlocks the Start screen like A, but is ignored by HOME and dialogs
 +        ax_unlock_log("unlock_once: press ZR %d/%d at %llu ms", ax_un.pressed, ax_un.maxp, (unsigned long long)now);
++        return;
++    }
++    if (cls == AXS_LOCK3) {   // 0.4.6: Screen Lock on: the same button three times (ZR x3, 300 ms apart; measured: HOME 0.6 s later)
++        ax_un.other = 0;
++        if (ax_un.pressed >= ax_un.maxp) { ax_unlock_end("press cap reached on the Screen Lock screen"); return; }
++        for (int i = 0; i < 3; i++) { click(HidNpadButton_ZR); if (i < 2) svcSleepThread(300000000ull); }
++        ax_un.pressed++;
++        ax_unlock_log("unlock_once: Screen Lock: ZR x3 (%d/%d) at %llu ms", ax_un.pressed, ax_un.maxp, (unsigned long long)now);
 +        return;
 +    }
 +    if (ax_un.pressed && ++ax_un.other >= 3) ax_unlock_end("past the Start screen (not HOME)");
@@ -453,7 +474,7 @@ index 0000000..2ff8fe8
 +static int ax_cmd(int argc, char** argv)
 +{
 +    const char* c = argv[0];
-+    if (!strcmp(c, "screenClass")) {   // -> "CLASS black|start|home|dialog|picker|other tile=<n|-1>" (theme-independent, see ax_classify)
++    if (!strcmp(c, "screenClass")) {   // -> "CLASS black|start|home|dialog|picker|lock3|other tile=<n|-1>" (theme-independent, see ax_classify)
 +        if (ax_grab()) { printf("ERR screenClass rc=%d\n", ax_rc); return 1; }
 +        int tile, cls = ax_classify(&tile);
 +        printf("CLASS %s tile=%d\n", ax_cls_name[cls], tile);
@@ -894,7 +915,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..3a07a2a 100644
+index 92e6283..1e3db7e 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -968,7 +989,7 @@ index 92e6283..3a07a2a 100644
 +    //   rebootTo <entry> <list> [dry] [nounlock] [payload] [kipmatch=<s>] [hw=erista|mariko]   (Erista: plain spsmShutdown reboot when hekate autoboots that entry; payload = old bpc:ams route)
 +    if (!strcmp(argv[0], "rebootCaps"))
 +    {
-+        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%llu kit=0.4.5 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
++        printf("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%llu kit=0.4.6 auth=%d memory=%d\n", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), ax_token_len ? 1 : 0, ax_mem_allowed);   // uptime (s since the console's boot) lets the PC verify a reboot by the uptime reset
 +        return 0;
 +    }
 +    if (!strcmp(argv[0], "bootInfo"))   // 0.4.2: hekate entries, NAND mode, reboot chain (for swkit setup)
