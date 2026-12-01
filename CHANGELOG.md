@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4 (2026-12-02, PC only)
+- Build detection: nx-autodev is recognised by `kit=` in the `rebootCaps` reply. Other forks that also answer `rebootCaps` (but have no `screenGrid` / file commands) are now treated like stock instead of timing out.
+- `run --stdio none` / `--no-stdio` uploads with `nxlink -s` too and stops nxlink once the upload is done; without `-s` nxlink can exit before the NRO is fully sent.
+- Verified on a Mariko (OLED, HOS 22.5, sysMMC, hekate autoboot) with 0.4.2: install over a previous fork, `setup` (entry 0 = plain reboot), parallel uploads to two consoles (numbers in README). 54 offline tests.
+
 ## 0.4.3 (2026-12-02, PC only; sysmodule unchanged from 0.4.2)
 - `tools/nxmux.py`: one PC-wide nxlink stdio listener on TCP 28771 that routes each console's app output by source IP to the log its run registered. `swkit run` starts it on demand (`--stdio mux`, default), so several sessions / consoles can run apps in parallel and each gets only its own console's output; `--stdio direct` keeps nxlink's own server. Upload still uses `nxlink -s`, whose own server failing to bind is expected (`nxlink.log`).
 - `swkit mux [status|start|stop]`. Run results gain `stdio`, `stdio_connected`, `nxlink_log`, `mux_note`, `hint`.

@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jpegdc  # noqa: E402
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
@@ -124,7 +124,7 @@ class Conn:
             try:
                 ln = self.line(timeout=1.5)
                 _need_auth(ln)
-                _KIT[key] = ln.startswith("rebootTo 1")
+                _KIT[key] = is_kit_caps(ln)
             except SwkitError as e:
                 if e.code == EXIT_REFUSED:
                     raise
@@ -201,6 +201,12 @@ def _need_auth(ln: str):
         raise SwkitError("the console requires a token: pass --token, set SWITCH_TOKEN or \"token\" in consoles.json", EXIT_REFUSED)
 
 
+def is_kit_caps(line: str) -> bool:
+    """nx-autodev answers rebootCaps with 'rebootTo 1 ... kit=<version>'. Other forks with a rebootTo command but
+    without screenGrid / files (e.g. earlier private builds) answer without kit= and are treated like stock."""
+    return line.startswith("rebootTo 1") and " kit=" in line
+
+
 def caps(conn: Conn) -> dict:
     """Detect build features. rebootCaps is ignored by stock builds (no reply), so a short timeout is used."""
     v = conn.query("getVersion")
@@ -209,7 +215,7 @@ def caps(conn: Conn) -> dict:
     try:
         ln = conn.line(timeout=1.5)
         _need_auth(ln)
-        if ln.startswith("rebootTo 1"):
+        if is_kit_caps(ln):
             out["kit"] = True
             kv = parse_kv(ln)
             out["uptime"] = kv.get("uptime") if isinstance(kv.get("uptime"), int) else None
@@ -1497,7 +1503,8 @@ def cmd_run(cfg, args):
                 mode = "direct"
         # The upload always uses -s (without it nxlink exits before the NRO is fully sent). In mux mode nxlink's own
         # stdio server then fails to bind 28771 (expected) and the stream goes to the mux.
-        cmd = nx + ["-a", cfg["host"]] + ([] if mode == "none" else ["-s"]) + [str(nro)] + list(args.nro_args)
+        # --stdio none also uploads with -s and stops nxlink once the upload is done ("starting server").
+        cmd = nx + ["-a", cfg["host"], "-s", str(nro)] + list(args.nro_args)
         nxlog = run_dir / "nxlink.log" if mode == "mux" else logf
         log("running", " ".join(cmd), f"(stdio: {mode})")
         t0 = time.monotonic()
@@ -1514,10 +1521,11 @@ def cmd_run(cfg, args):
             p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT)
             next_shot = t0 + args.shot_every if args.shot_every else None
             while time.monotonic() - t0 < args.timeout:
-                if mode == "mux":
-                    if mux_done():
+                if mode in ("mux", "none"):
+                    sent = "starting server" in nxlog.read_text(encoding="utf-8", errors="replace")
+                    if (mode == "mux" and mux_done()) or (mode == "none" and sent):
                         break
-                    if p.poll() is not None and "starting server" not in nxlog.read_text(encoding="utf-8", errors="replace"):
+                    if p.poll() is not None and not sent:
                         upload_failed = True
                         break
                 elif p.poll() is not None:
@@ -1535,6 +1543,8 @@ def cmd_run(cfg, args):
                         log("screenshot failed:", e)
             if mode == "mux":
                 timed_out = not (mux_done() or upload_failed)
+            elif mode == "none":
+                timed_out = not (upload_failed or "starting server" in nxlog.read_text(encoding="utf-8", errors="replace"))
             else:
                 timed_out = p.poll() is None
             if p.poll() is None:
@@ -1568,7 +1578,7 @@ def cmd_run(cfg, args):
                 res["hint"] = ("no stdio arrived: the app may not call nxlinkStdio(), or the PC firewall blocks inbound "
                                "TCP 28771 for Python")
             raise SwkitError(f"run timeout after {args.timeout} s", EXIT_TIMEOUT, **res)
-        if mode != "mux" and not timed_out and p.returncode != 0:
+        if mode == "direct" and not timed_out and p.returncode != 0:
             raise SwkitError(f"nxlink failed (exit {p.returncode}); see log_tail", EXIT_ERR, **res)
         return {"ok": True, **res}
     finally:

@@ -394,11 +394,14 @@ FAKE_NXLINK = r'''
 import os, socket, sys, time
 print("Sending app.nro, 1234 bytes", flush=True)
 print("starting server", flush=True)
-s = socket.create_connection(("127.0.0.1", int(os.environ["SWITCH_NXMUX_PORT"])))
-for i in range(3):
-    s.sendall(b"app line %d\n" % i)
-    time.sleep(0.05)
-s.close()
+if os.environ.get("FAKE_APP_STDIO", "1") == "1":
+    s = socket.create_connection(("127.0.0.1", int(os.environ["SWITCH_NXMUX_PORT"])))
+    for i in range(3):
+        s.sendall(b"app line %d\n" % i)
+        time.sleep(0.05)
+    s.close()
+else:
+    time.sleep(30)   # nxlink -s waiting for an app stdio connection that never comes
 print("bind: Only one usage of each socket address", flush=True)
 sys.exit(1)
 '''
@@ -496,6 +499,35 @@ class MuxTest(unittest.TestCase):
         self.assertTrue(r["stdio_connected"])
         self.assertEqual(r["log_tail"], ["app line 0", "app line 1", "app line 2"])
         self.assertFalse(os.path.exists(os.path.join(self.env["SWITCH_KIT_STATE"], "nxmux", "127.0.0.1.target")))
+
+    def test_run_stdio_none_still_uses_s(self):
+        srv, port = mock_botbase.start_in_thread(jpeg=open(os.path.join(DATA, "testsrc_420.jpg"), "rb").read())
+        fake = os.path.join(self.tmp, "fake_nxlink2.py")
+        open(fake, "w").write(FAKE_NXLINK.replace("import os,", "import os, json,").replace(
+            'print("Sending', 'open(os.environ["FAKE_ARGS"], "w").write(" ".join(sys.argv[1:]))\nprint("Sending'))
+        nro = os.path.join(self.tmp, "app2.nro")
+        open(nro, "wb").write(b"NRO0")
+        argf = os.path.join(self.tmp, "args.txt")
+        saved = swkit.ensure_hbmenu, swkit.classify
+        swkit.ensure_hbmenu = lambda *a: {"screen": "hbmenu"}
+        swkit.classify = lambda *a, **k: {"screen": "dialog", "tile": None}
+        try:
+            import time
+            t = time.time()
+            rc, r = run(["--host", "127.0.0.1", "--port", str(port), "run", nro, "--stdio", "none", "--timeout", "20",
+                         "--out", os.path.join(self.tmp, "run2")],
+                        dict(self.env, NXLINK=fake, FAKE_APP_STDIO="0", FAKE_ARGS=argf))
+            took = time.time() - t
+        finally:
+            swkit.ensure_hbmenu, swkit.classify = saved
+            srv.shutdown()
+        self.assertEqual(rc, 0, r)
+        self.assertIn("-s", open(argf).read().split())   # upload with -s (no truncated NRO)
+        self.assertLess(took, 15)                          # stopped after the upload, not at the 30 s app wait
+
+    def test_kit_caps_detection(self):
+        self.assertTrue(swkit.is_kit_caps("rebootTo 1 <entry> <list> [dry] bootInfo uptime=5 kit=0.4.2 auth=0 memory=0"))
+        self.assertFalse(swkit.is_kit_caps("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [rtc] [kipmatch=s] [hw=s] uptime=576"))
 
 
 class AuthTest(unittest.TestCase):
