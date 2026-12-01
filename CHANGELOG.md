@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.1 (2026-12-02)
+Cleanup after a full code review; stock sys-botbase support dropped; large transfers fixed. Sysmodule `exefs.nsp` SHA-256 `57368D3DFBD74DC551945DF065E88F960714F0EA6C520BFD66BFD078BAA106DA`.
+
+Large files:
+- `get` (Switch → PC) could hang the sysmodule on any file above 500 KB: `fileGet` sent each 500 KB block with one blocking `send()`, larger than the socket's TX buffer (256 KB max), and that call could block forever inside the console's socket service (SO_SNDTIMEO did not fire). The main loop stopped and every later client was reset until a manual reboot; 0.5.0 does it too (Erista: stalled after 5 blocks, OLED after 1). Bulk sends (`fileGet`, `pixelPeekBin`) now go out in 32 KB non-blocking pieces after `poll(POLLOUT)`, and give up after 15 s without progress.
+- On the PC side the receive buffer grew by `bytes +=` (quadratic copying) and the whole download had a flat 120 s timeout. Downloads now stream to `LOCAL.part` with SHA-256 (renamed when complete); the timeout is per chunk (30 s without data), not per file.
+- `filePut` (PC → Switch) refused sizes of 4 GiB and above; the limit is now 1 TiB (FAT32 cards still stop at 4 GiB − 1, exFAT does not).
+
+Sysmodule:
+- Paths take `%XX` escapes (space = `%20`), so names with spaces work in every file command; control characters are refused.
+- `filePut` with a bad or protected path is refused before the payload and the connection closed (it used to receive the whole payload first).
+- Command latency: no main-loop sleep, several queued lines handled per wake. OLED: 2.4 ms per command (was ~10 ms), 10 pipelined commands 3.8 ms.
+- `fileList` reads directories in bulk; `screenGrid` at native size is written in one call; mkdir cache in `filePut`.
+- Key / click threads are created on first use. `pixelDiag`, the 0.3 folder migration and the old config fallbacks are removed. `rebootCaps` reports `kit=0.5.1`.
+
+swkit:
+- Requires the sysmodule at 0.5.1 or newer. Stock sys-botbase and other forks are refused with a clear error (`info` and `doctor` report them; `install-sysmodule` and `reboot` work from 0.3 on, to update). All fallbacks are gone, and `tools/jpegdc.py` with them.
+- `sync`: a per-console manifest skips hashing of files unchanged since the last sync; `--verify` hashes everything; `--delete` removes remote files that are not local; one retry per file on a fresh connection.
+- `--console a,b`: output files and folders are made per console (folders get `<name>/`, files `.<name>` before the extension), so parallel runs never write the same file.
+- `run`: shorter waits (NetLoader check, crash check, hbmenu poll). `--no-stdio` removed (use `--stdio none`).
+- Socket reads use a growing `bytearray`; `put` reports the console's refusal reason when the console closes mid-upload.
+- Mock and tests updated: no stock mode; new tests for streamed large downloads, spaces in paths, early `filePut` refusal, sync manifest / `--verify` / `--delete`, per-console fan-out paths and the old-build refusal.
+
+Verified on hardware (OLED, Horizon OC, Screen Lock on; Erista):
+- OLED: 1.3 GB upload 14.3 MB/s and download 23.4 MB/s, SHA-256 identical; a download killed after 5 MB leaves the sysmodule answering; spaces and `%` in paths through `sync` / `ls` / `get` / `rm`; sync manifest and `--delete`; `doctor`; `install-sysmodule --reboot` back to HOME through Screen Lock in 38 s.
+- Erista: install + reboot back to HOME in 33 s; the 11.8 MB download that hung 0.5.0 completes in 1.2 s; command 2.6 ms.
+
 ## 0.5.0 (2026-12-01)
 Development aids. Sysmodule `exefs.nsp` SHA-256 `9136D79713D5BCA500AB72D220DEB8D3701723DC0CCB78538DBE052ACCDACAB0` (Mariko OLED and Erista).
 

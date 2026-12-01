@@ -21,19 +21,16 @@ The shipped `exefs.nsp` was built exactly this way from a fresh upstream archive
 
 ## Testing the decoder on a PC
 
-`dcgrid.h` is plain C99. `tools/jpegdc.py` is a bit-identical Python port; compare both against an exact reference:
-```
-ffmpeg -i frame.jpg -vf scale=160:90:flags=area -f rawvideo -pix_fmt rgb24 ref.rgb
-python tools/jpegdc.py frame.jpg out.rgb
-```
-Mean absolute difference is ~0 for 4:4:4, < 0.5 for 4:2:2 and 1-3 for 4:2:0 / 4:4:0 captures (coarser chroma).
+`dcgrid.h` is plain C99 and builds on a PC. Compare its output with an exact reference
+(`ffmpeg -i frame.jpg -vf scale=160:90:flags=area -f rawvideo -pix_fmt rgb24 ref.rgb`): mean absolute difference is ~0
+for 4:4:4, < 0.5 for 4:2:2 and 1-3 for 4:2:0 / 4:4:0 captures (coarser chroma).
 
 ## What the patch changes
 
 | File | Change |
 |---|---|
 | `args.c` | free `argstr` on empty lines (leak) |
-| `main.c` | 2 MiB heap, 0x8000 thread stacks, `sb_efficiency = 1`, reserved capture buffer, `pixelPeek` fallbacks + `ERR` replies + chunked hex output, per-socket timeouts, immediate reply flush, 5 ms loop sleep, line-length cap, client table (cap 3, idle drop, abortive close of dropped clients, `TCP_NODELAY`), auth / memory gate before every command, auto-unlock steps in the poll loop, freeze thread only with `allow_memory`, `rebootCaps` / `rebootTo` / `pixelDiag` |
-| `autodev_ext.h` | `pixelPeekBin`, `screenGrid`, `pixelAt`, `screenHash`, `screenTiming`, `sysinfo`, `fileList` / `fileGet` / `filePut` (overlapped writer thread) / `fileHash` / `fileDel`, protected-path lists, screen classifier + `screenClass`, auto-unlock state machine, token / `allow_memory` handling, release of held inputs on disconnect |
+| `main.c` | 2 MiB heap, 0x8000 thread stacks, `sb_efficiency = 1`, reserved capture buffer (`pixelPeek` = shared capture + hex), per-socket timeouts, immediate reply flush, no loop sleep, MSG_PEEK line reader (up to 32 queued lines per wake), line-length cap, client table (cap 3, idle drop, abortive close of dropped clients, `TCP_NODELAY`), auth / memory gate before every command, auto-unlock steps in the poll loop, freeze thread only with `allow_memory`, key / click threads created on first use, `rebootCaps` / `rebootTo` |
+| `autodev_ext.h` | `pixelPeekBin`, `screenGrid`, `pixelAt`, `screenHash`, `screenTiming`, `sysinfo`, `fileList` / `fileGet` (32 KB poll-gated sends) / `filePut` (overlapped writer thread, up to 1 TiB) / `fileHash` / `fileDel`, `%XX` path escapes, protected-path lists, screen classifier + `screenClass`, auto-unlock state machine, token / `allow_memory` handling, release of held inputs on disconnect |
 | `dcgrid.h` | DC-only baseline JPEG decoder (one RGB value per 8×8 block, no IDCT, no heap) |
 | `reboot_core.h` | hekate ini parsing + kip guard, Erista plain / payload reboot, Mariko RTC reboot reason, unlock flag |

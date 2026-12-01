@@ -22,7 +22,7 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 busy (lease / ALERT), 4 timeout, 5 refused
 ## 2. Install and first-time setup (once per console)
 
 1. Copy the release zip's `atmosphere/` folder to the SD root (it replaces an existing sys-botbase), then reboot. Get the PC tools from the repository (`git clone`, or the release's "Source code" archive): you need `tools/` only.
-2. `swkit --host IP info` must show `"kit": true`. `false` means stock sys-botbase: input, screenshots and screen recognition still work (slower), but files, reboot, launch and telemetry don't.
+2. `swkit --host IP info` must show `"kit": true` and `"supported": true`. `kit: false` = stock sys-botbase or another fork: not supported, install the release's `exefs.nsp`. `supported: false` = an older nx-autodev build: `swkit install-sysmodule <exefs.nsp> --reboot`.
 3. `swkit --host IP setup` reads the boot setup (hekate entries, NAND, autoboot, reboot payload) and recommends a reboot entry.
    - If the JSON has a `question`, **ask the user** (show the entries), then rerun with `--entry N [--list L]`.
    - Report `warnings` to the user, e.g. a missing reboot payload on an Erista.
@@ -87,7 +87,7 @@ Timing: a command takes ~10 ms, `screen` ~60 ms, `shot` ~65 ms. Poll no faster t
 3. Drive the app with `screen`, `press`, `stick`, `touch`, `wait`, or a macro (section 7).
 4. The app exits itself, or `swkit close`.
 
-Files: `swkit sync build/sd switch/myapp` uploads only changed files (SHA-256 compared on the console). Single files: `swkit put local switch/myapp/`; back with `swkit get REMOTE LOCAL`. List / delete: `ls`, `rm`. Crash reports outside `run`: `swkit crashes --fetch DIR`, then `swkit symbolize REPORT --elf app.elf`.
+Files: `swkit sync build/sd switch/myapp` uploads only changed files (size, then SHA-256 on the console; a per-console manifest skips re-hashing files unchanged since the last sync). `--verify` re-hashes everything, `--delete` removes remote files that are not local. Single files: `swkit put local switch/myapp/`; back with `swkit get REMOTE LOCAL` (streamed to `LOCAL.part`, renamed when complete; any size). Paths may contain spaces. List / delete: `ls`, `rm`. Crash reports outside `run`: `swkit crashes --fetch DIR`, then `swkit symbolize REPORT --elf app.elf`.
 
 Homebrew in application mode gets CPU cores 0-2. Core 3 is shared with the system, including this sysmodule, and can stall for seconds.
 
@@ -136,7 +136,7 @@ Health: `swkit sysinfo` (firmware, battery, temperature, heap, launches), `swkit
 
 ## 9. Offline testing
 
-`python tools/mock_botbase.py --port 16000 [--stock] [--jpeg frame.jpg] [--sd DIR]` emulates the sysmodule (or stock sys-botbase). Point swkit at it with `--host 127.0.0.1 --port 16000`. `python -m unittest discover -s tests` runs the suite.
+`python tools/mock_botbase.py --port 16000 [--jpeg frame.jpg] [--sd DIR]` emulates the sysmodule. Point swkit at it with `--host 127.0.0.1 --port 16000`. `python -m unittest discover -s tests` runs the suite.
 
 ## 10. Session checklist
 
