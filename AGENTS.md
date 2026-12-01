@@ -1,57 +1,46 @@
 # AGENTS.md: driving a Switch with this kit
 
-Read this before sending anything to a console. Full background, setup and the build/deploy loop: [docs/AUTOMATION_GUIDE.md](docs/AUTOMATION_GUIDE.md). Protocol and reboot details: [README.md](README.md).
+Read this before sending anything to a console. Setup, architecture and the dev loop: [docs/AUTOMATION_GUIDE.md](docs/AUTOMATION_GUIDE.md). Commands and protocol: [README.md](README.md).
 
-## Setup you can assume (verify, don't guess)
-- Console runs Atmosphère + hekate + this sys-botbase build (TCP 6000). `python tools/sbreboot.py caps` succeeding proves the build.
-- `SWITCH_HOST` holds the console address (never hardcode one in scripts or commits).
-- Python 3 standard library only; PowerShell helpers in `tools/SwitchKit.ps1`.
+## Basics
+- One CLI: `python tools/swkit.py [--console NAME | --host IP] <command>`. Every call prints ONE JSON object; check `ok` and the exit code (0 ok, 1 error, 2 usage, 3 busy, 4 timeout, 5 refused, reboot codes in README).
+- Never hardcode addresses in scripts or commits: use `consoles.json` names or `SWITCH_HOST`.
+- `swkit info` first. `"kit": true` = this sysmodule (fast grid, files, reboot). `false` = stock sys-botbase: input, screenshots and screen recognition still work (slower), no files / reboot / sysinfo.
 
-## Workflow: connect → info → screenshot → act → verify
-1. **Connect**: `python tools/switch_control.py info`. No answer = console asleep/offline; stop and report, don't loop.
-2. **Check state**: no `ALERT_<console>.txt` in the kit state folder; lease free (`Show-SwitchLease`), then take it (`Enter-SwitchLease -Tag <run>`).
-3. **Look**: `screenshot --output <run>/<n>.jpg`. Decide from the image (or `Get-SwitchScreen` / `Get-HomeState`), not from assumptions.
-4. **Act**: one input at a time.
-5. **Verify**: new screenshot (and `info` for title changes). `"ok": true` only means sys-botbase processed the command; there is no HID acknowledgement.
-6. **Release** the lease when done.
+## Loop: observe -> act -> verify
+1. `swkit info` — console reachable? `alert` false? `lease` free or yours?
+2. `swkit lease take --tag <run>` for anything longer than a single command.
+3. `swkit screen` — decide from the class (`home`+`tile`, `hbmenu`, `dialog`, `start`, `lock3`, `picker`, `dark`, `other`) and, when unsure, from `swkit shot x.jpg` (look at the image).
+4. Act with one input (`press`, `stick`, `touch`).
+5. Verify with `swkit wait --change` / `--screen X` or a new `screen` / `shot`. `"ok": true` on an input only means sys-botbase processed it.
+6. `swkit lease release` when done.
 
 ## Hard rules
-- **Never press A on HOME without a fresh screenshot showing what is selected.** A on HOME launches the selected tile. Same for D-pad navigation on HOME: don't do it blind.
-- A only on a frame classified as the start screen, a dialog you have seen, or inside your own app.
-- Profile picker → `hold-click R A --duration-ms 2000` (keeps the hbmenu override), not plain A.
-- Close a title only on purpose: HOME → X → screenshot shows the close dialog → A.
-- Never use another owner's console: respect active leases, never `-Force` one without the user's OK. One agent drives one console at a time.
-- Never write, poke or dump game memory; these tools don't expose it, don't add it.
-- Reboot only with `rebootTo ... dry` checked first for that hekate entry. Never edit hekate configs or the SD layout outside your task.
-- Don't poll faster than one screenshot every ~2 s; don't retry the same failing command in a loop. After two failures, change approach or report.
-- Keep every run's evidence: unique tag, its own folder with nxlink log, screenshots, `--log` JSONL.
+- **Never press A on HOME without a fresh frame showing the selected tile.** A on HOME launches it. No blind D-pad navigation on HOME.
+- A only on `start` frames, dialogs you have seen, or inside your own app. Profile picker -> `press A --with-held R --hold 2000`.
+- Close titles with `swkit close` (it verifies the close dialog), never HOME -> X -> A blind.
+- Respect leases: exit 3 means someone else drives the console. Never `--ignore-lease` / `lease take --force` without the user's OK.
+- An ALERT file (exit 3, `alert: true`) means a recovery failed: stop and ask a human. Don't clear it yourself unless the user says so.
+- No memory peek/poke; don't add it. No writes to `atmosphere/`, `bootloader/`, `Nintendo/`, `emummc/` (`--force`) except a sysmodule update the user asked for.
+- Reboot only after `swkit reboot ... --dry` showed the right entry and `GUARD ok`.
+- Don't poll faster than needed (a screen check costs ~50-150 ms); don't retry a failing command in a loop. After two failures change approach or report.
+- Keep evidence: `swkit run` writes a run folder (stdio log, screenshots); keep it with the run's tag.
 
 ## Launch your homebrew
-HOME with the launch game tile selected (verified) → `hold-click R A --duration-ms 2000` → screenshot shows hbmenu → `click Y` (NetLoader) → `nxlink -a $SWITCH_HOST -s app.nro > <run>/nxlink.log`. See guide §5.
-
-## Reboot and verify
 ```
-python tools/sbreboot.py reboot --entry <n> --list <l> --dry     # read the plan + GUARD line
-powershell -File tools/switch-reboot.ps1 -Entry <n> -List <l>     # reboot, back to HOME, exit 0 = verified
+swkit run build/app.nro --shot-every 10 --timeout 300
 ```
-A reboot counts only when `sbreboot.py` exits 0: the command's connection died **and** `rebootCaps` uptime reset. Exit 8 = connection lost without uptime reset (crash/blip, not a reboot). Erista: `-Entry 0` = plain reboot. Mariko: entry required, must load the OC kip (`-KipMatch`).
+It refuses (exit 5) unless the console is on hbmenu, or on HOME with the configured launch tile selected (`tile` in consoles.json); `--close` lets it close a running title first. It then does R+A (title override) -> hbmenu -> Y (NetLoader, verified) -> `nxlink -s`. Needs devkitPro `nxlink` (PATH, `$DEVKITPRO`, or `NXLINK`).
 
-## Recovery ladder
-1. Screenshot fails but `info` works → `tools/switch-recover.ps1` (PLUS, B, B, HOME; HOME only if a game runs).
-2. Crash dialog seen → `click A`.
-3. Stuck, or many launches since boot (launch failures start after ~80–180 R+A launches on HOS 22.x) → `switch-reboot.ps1`.
-4. `switch-reboot.ps1` exit 7 (ALERT written) or console unreachable → stop and ask a human. Do not keep pressing buttons.
+## Files and crashes
+`swkit put build/data.bin switch/myapp/`, `swkit get switch/myapp/log.txt .`, `swkit crashes --fetch crash/` after a crash dialog.
 
-## Exit codes to act on
-| Tool | Code | Action |
-|---|---|---|
-| switch_control.py | 1 | read `error`; connection errors → check console is awake |
-| sbreboot.py reboot | 10 | kip guard refused: wrong entry or `kipmatch` |
-| sbreboot.py reboot | 5 / 7 | no reboot happened; read the printed reason |
-| sbreboot.py reboot | 6 / 8 | console not back / not a real reboot: check by screenshot, then ask |
-| switch-reboot.ps1 | 3 | a game runs; close it deliberately first |
-| switch-reboot.ps1 | 7 | not on HOME; ALERT written; ask a human |
-| switch-recover.ps1 | 1 | capture still broken; screenshot impossible, consider reboot |
+## Reboot and recovery
+- `swkit reboot --dry`, then `swkit reboot`: exit 0 = confirmed by uptime reset and HOME reached.
+- Screenshot fails but `info` works -> `swkit recover`.
+- Crash dialog ("The software was closed...") seen in a frame -> `swkit press A`.
+- Stuck, or many R+A launches since boot (launch failures start around 80-180 on HOS 22.x) -> `swkit reboot`.
+- `swkit reboot` exit 7 / console unreachable -> stop and ask a human.
 
 ## Offline
-Test scripts against `tools/mock_botbase.py` (`SWITCH_HOST=127.0.0.1`, `SWITCH_PORT=<port>`) before touching hardware.
+Test scripts against `python tools/mock_botbase.py --port 16000 [--stock] [--jpeg frame.jpg]` with `--host 127.0.0.1 --port 16000`.
