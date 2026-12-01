@@ -78,7 +78,7 @@ Renamed **switch-autodev-kit → nx-autodev** (repository, docs, folders). Sysmo
 - `rebootCaps` reports `kit=0.4.0`.
 
 ## 0.3.3 (2026-12-01)
-Remaining review items (docs/REVIEW-2026-12-01.md). Sysmodule (`exefs.nsp` SHA-256 `984C4F69CA802EF2482C888D245A53132DE03130CE1B37D72EA328AA9D554B8D`, tested on Erista with Basic White and Basic Black):
+Remaining items from the independent review. Sysmodule (`exefs.nsp` SHA-256 `984C4F69CA802EF2482C888D245A53132DE03130CE1B37D72EA328AA9D554B8D`, tested on Erista with Basic White and Basic Black):
 - Auto-unlock rewritten: screen classified from its layout on the 160×90 grid (start / HOME / dialog / black, theme-independent) instead of JPEG size, run as a state machine in the poll loop (commands keep working during the unlock). Black → HOME click (asleep after boot), start → A, HOME → done; 12–16 s after qlaunch in both themes, no PC presses. 0.3.2's size classifier confirmed the light Sleep dialog in a test; dialogs are now never pressed. New `screenClass` command.
 - Optional access token (`config/switch-autodev-kit/token`, `auth <token>`, constant-time compare; wrong token closes the connection).
 - Memory commands (`peek*`, `poke*`, `pointer*`, `freeze*`) disabled unless `config/switch-autodev-kit/allow_memory` exists; the freeze thread is only created then.
@@ -97,7 +97,7 @@ PC:
 - `consoles.json` git-ignored. 43 offline tests.
 
 ## 0.3.2 (2026-12-01)
-Fixes from the independent review (docs/REVIEW-2026-12-01.md). Sysmodule (`exefs.nsp` SHA-256 `3AB07A37FE9D62179051AC8BBAD5DCBAFF14A2AEDE624DF386CD6947541BE260`, tested on Erista):
+Fixes from the independent review. Sysmodule (`exefs.nsp` SHA-256 `3AB07A37FE9D62179051AC8BBAD5DCBAFF14A2AEDE624DF386CD6947541BE260`, tested on Erista):
 - Heap overflow: a line over 22 KB without a newline overran the line buffer and crashed the sysmodule; the client is now dropped.
 - `filePut` framing: a malformed size (e.g. a path with a space), an unsupported option or an incomplete payload replied an error but kept the connection, so the file body was parsed as commands. Size parsed strictly; any framing error closes the connection after the reply. The `legacy` path is removed.
 - `filePut` replace is no longer delete + rename: the old file is moved to `<path>.bak`, the new one renamed in, `.bak` deleted; rolled back on failure (protects `exefs.nsp`).

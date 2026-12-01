@@ -11,4 +11,4 @@
 - 0.4.6: Screen Lock (`lock3`) unlock with ZR ×3, both themes; `picker` and `lock3` rules from real frames.
 - 0.4.x: reboot planner and guards, multi-console stdio mux, on-console `launchTile`.
 - 0.3.0: latency, on-console screen grid, binary screenshots, sysinfo, SD files, swkit CLI, verified auto-unlock (see CHANGELOG).
-- Step 1 finding: the capture service's raw stream is refused on retail units (rc 0x668ce); see `experimental/step1/RESULTS.md`.
+- Finding: the capture service's raw stream is refused on retail units (rc 0x668ce), so screenshots stay JPEG.
