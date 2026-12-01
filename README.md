@@ -1,4 +1,4 @@
-# switch-automation-kit
+# switch-autodev-kit
 
 Remote control of a Nintendo Switch running custom firmware, for automated homebrew / game development by scripts and AI agents: button input, screenshots, title launch, remote reboot and health checks over Wi-Fi.
 
