@@ -40,7 +40,7 @@ class State:
     jpeg = JPEG_1PX
     sd = None
     token = None
-    kit = "0.6.3"   # version reported by rebootCaps
+    kit = "0.6.6"   # version reported by rebootCaps
     grid = None   # (w, h, rgb) served by screenGrid / pixelAt / screenClass (default: black 160x90)
     boot = ["BOOT hw=mariko mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
             "ENTRY list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW (sysMMC)"]   # bootInfo reply (tests)
@@ -154,8 +154,9 @@ class Handler(socketserver.StreamRequestHandler):
                 reply(" ".join(out))
             elif cmd == "sysinfo":
                 reply("SYSINFO fw=22.5.0 ams=1.10.0 hw=mariko uptime=%d battery=100 charger=1 perf=0 temp_mc=40000 "
-                      "heap_free=70000 heap_used=1270000 title=%s launches=%d"
-                      % (int(time.time() - T0 + 600), (State.title or "0" * 16).lower(), State.launches))
+                      "heap_free=70000 heap_used=1270000 title=%s launches=%d watchdog=0 wakes=%d"
+                      % (int(time.time() - T0 + 600), (State.title or "0" * 16).lower(), State.launches,
+                         int((time.time() - T0) * 0.2) + 10))
             elif cmd == "rebootCaps":
                 reply("rebootTo 1 <entry> <list> [dry] [nounlock] [payload] [kipmatch=s] [hw=s] [nandany] [chainok] bootInfo uptime=%d kit=%s auth=%d memory=0"
                       % (int(time.time() - T0 + 600), State.kit, 1 if State.token else 0))
