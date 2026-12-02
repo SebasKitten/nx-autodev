@@ -90,7 +90,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.6.3`: `exefs.nsp` SHA-256 `042C4ACDC77B44D9BEF7BE1809865D4FCB3198FB5CE08C852D5D2ABE35B376A1`. swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.6.6`: `exefs.nsp` SHA-256 `955A58A141DD941FED0D0AF5CF558019881B0F874C378DC5516153ADC1B7B6C4` (idle: ~0.5 thread wakes/s with an application running). swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy the release zip's `atmosphere/` (or this repo's `sd/` contents) to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -123,6 +123,7 @@ Keys: `host`, `port` (6000), `reboot_entry` / `reboot_list` (0/0 = plain reboot)
 ```
 swkit setup [--entry N --list L] [--kipmatch S] [--chain-ok] [--save NAME]   first run: boot setup -> reboot entry
 swkit info | sysinfo                         state, build features, firmware, battery, temperature, heap
+swkit sysinfo --wake-rate SECS               sysmodule thread wakes/s over SECS (0.6.6+)
 swkit doctor [--no-net] [--launch-warn N]    one report: reachability, sysmodule, settings (auto-sleep, Screen Lock, theme),
                                              SD space, launches since boot, reboot plan, lease, nxlink, console -> PC stdio path
 swkit screen                                 home(+tile) | hbmenu | dialog | error | start | lock3 | picker | dark | other
@@ -168,7 +169,7 @@ global: --console NAME[,NAME...] | --host IP [--port P] | --token T
 **External launchers / CI.** A script that boots with plain `nxlink -a <console> -s app.nro` (no `swkit run`) can still get each boot's output in its own file through the shared listener:
 ```
 swkit --console oled mux register --log boots/run42.log --ttl 900   # starts the listener if needed
-nxlink -a 192.168.1.161 -s app.nro                                  # its own server fails to bind (expected)
+nxlink -a 192.168.1.50 -s  app.nro                                  # its own server fails to bind (expected)
 swkit --console oled mux refresh --ttl 900                          # only for gaps longer than the lease
 swkit --console oled mux unregister                                 # when the batch is done
 ```
@@ -236,7 +237,7 @@ screenGrid [W H]           -> "GRID W H\n" + W*H*3 RGB bytes (default 160x90)
 pixelAt x y [x y ...]      -> "RRGGBB ..."                          screenHash -> "HASH <16 hex>"
 screenClass                -> "CLASS black|start|home|dialog|picker|lock3|other tile=<n|-1>"
 launchTile N [R|none]      -> "OK pid=.. title=.. ms=.. override=0|1 picker=n" | "ERR ...; no input sent"
-sysinfo                    -> "SYSINFO fw=.. ams=.. hw=.. uptime=.. battery=.. charger=.. perf=.. temp_mc=.. heap_free=.. heap_used=.. title=.. launches=.."
+sysinfo                    -> "SYSINFO fw=.. ams=.. hw=.. uptime=.. battery=.. charger=.. perf=.. temp_mc=.. heap_free=.. heap_used=.. title=.. launches=.. wakes=.."  (wakes: sysmodule thread wakes since boot, 0.6.6+)
 perfStat                   -> "PERF cpu_hz= gpu_hz= emc_hz= soc_mc= pcb_mc= battery= charger= batt_ma= batt_avg_ma= batt_mv= fuel_gauge= perf= launches= title= uptime= us="
 sysCheck                   -> "CHECK sleep_handheld= sleep_console= screen_lock= theme= sd_free= sd_total= launches= uptime="
 setSleep H C               -> "OK sleep_handheld=old->new sleep_console=old->new" (plans 0-5, 5 = Never; raw 6-7 accepted; -1 keep)
