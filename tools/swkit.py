@@ -2920,7 +2920,7 @@ def build_parser():
     p.add_argument("--fail", action="store_true", help="exit non-zero when it doesn't match")
     p.add_argument("--save", help="also write the current grid as PNG")
     p.add_argument("--heatmap", help="write a PNG with changed pixels in red")
-    p = sp.add_parser("clip", help="record the screen into an MP4 (ffmpeg) + JPEG frames, ~15-20 fps over Wi-Fi")
+    p = sp.add_parser("clip", help="record the screen into an MP4 (ffmpeg) + JPEG frames, ~30 fps over Wi-Fi")
     p.add_argument("output", help="out.mp4")
     p.add_argument("--seconds", type=float, default=10.0)
     p.add_argument("--fps", type=float, default=0, help="cap the capture rate (0 = as fast as the link allows)")

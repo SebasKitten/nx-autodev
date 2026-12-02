@@ -100,7 +100,7 @@ TOOLS = {
                     lambda a: ["tail", a["remote"], "-n", str(int(a.get("lines", 20)))]),
     "switch_crashes": (S("List Atmosphere crash reports, optionally download them.", fetch=s("PC folder to download into")),
                        lambda a: ["crashes"] + (["--fetch", a["fetch"]] if a.get("fetch") else [])),
-    "switch_clip": (S("Record the screen into an MP4 (~15-20 fps).", output=s("PC path of the .mp4", True), seconds=n("default 10"),
+    "switch_clip": (S("Record the screen into an MP4 (~30 fps; ~2 % frame-time cost for the running app).", output=s("PC path of the .mp4", True), seconds=n("default 10"),
                       perf=n("also log telemetry every S s (CSV + subtitle track)")),
                     lambda a: ["clip", a["output"], "--seconds", str(a.get("seconds", 10))]
                     + (["--perf", str(a["perf"])] if a.get("perf") else [])),
@@ -168,7 +168,7 @@ def handle(msg):
     m, mid = msg.get("method"), msg.get("id")
     if m == "initialize":
         return {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
-                "serverInfo": {"name": "nx-autodev", "version": "0.6.0"}}
+                "serverInfo": {"name": "nx-autodev", "version": "0.6.2"}}
     if m == "tools/list":
         return {"tools": [{"name": k, "description": v[0]["description"], "inputSchema": v[0]["schema"]} for k, v in TOOLS.items()]}
     if m == "tools/call":
