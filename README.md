@@ -38,7 +38,8 @@ It is built for automation: every command returns one machine-readable result. Y
 | Follow an app's log file on the SD card | ✗ | ✓ `tail -f` |
 | Start your NRO and capture its output | ✗ | ✓ (HOME → hbmenu → nxlink, verified on the console) |
 | Crash reports fetched + symbolized (function, file:line) | ✗ | ✓ |
-| Remote reboot back to HOME, with NAND / payload / kip guards | ✗ | ✓ (~35 s, passes Screen Lock by itself) |
+| Remote reboot back to HOME, with NAND / payload / kip guards | ✗ | ✓ (~35 s, wakes the console and passes Screen Lock by itself) |
+| Kernel resource monitor (system sessions / events / threads) | ✗ | ✓ |
 | Telemetry: clocks, temperatures, battery current | ✗ | ✓ (no measurable overhead) |
 | Settings check (`doctor`) and Auto-Sleep switch | ✗ | ✓ |
 | Several consoles at once, per-session leases | ✗ | ✓ |
@@ -76,7 +77,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.6.0`: `exefs.nsp` SHA-256 `34313199CA62DF3E2C59A0C81FFFAD55630A07893BA8933497FA8D79403E0E52`. swkit requires the sysmodule at 0.6.0 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.6.1`: `exefs.nsp` SHA-256 `5FC88211CD81D916FD05B2957BAD3CC9AA9DB3843C12C0D0C48C0643C621589F`. swkit requires the sysmodule at 0.6.1 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy the release zip's `atmosphere/` (or this repo's `sd/` contents) to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -135,6 +136,7 @@ swkit ls DIR | get REMOTE LOCAL | put LOCAL REMOTE | rm REMOTE  [--force for pro
 swkit tail REMOTE [-n N] [-f [--interval S] [--duration S] [--out F]]   an SD log file; -f follows it as it grows
 swkit clip out.mp4 [--seconds S] [--fps F] [--keep-frames | --frames-only]   screen recording (ffmpeg: $FFMPEG or PATH)
 swkit settings [--auto-sleep never|1m..30m] [--docked-sleep never|1h..12h]   show / change Auto-Sleep (old value returned)
+swkit resources                              kernel resources in use: System group (am, qlaunch, sysmodules) + applet pool
 swkit sync LOCAL_DIR SD_DIR [--dry] [--size-only] [--verify] [--delete]
                                              upload only changed files: size, then SHA-256 on the console; a
                                              per-console manifest skips hashing of files unchanged since the last
@@ -197,6 +199,7 @@ sysinfo                    -> "SYSINFO fw=.. ams=.. hw=.. uptime=.. battery=.. c
 perfStat                   -> "PERF cpu_hz= gpu_hz= emc_hz= soc_mc= pcb_mc= battery= charger= batt_ma= batt_avg_ma= batt_mv= fuel_gauge= perf= launches= title= uptime= us="
 sysCheck                   -> "CHECK sleep_handheld= sleep_console= screen_lock= theme= sd_free= sd_total= launches= uptime="
 setSleep H C               -> "OK sleep_handheld=old->new sleep_console=old->new" (plans 0-5, 5 = Never, -1 keep)
+resStat                    -> "RES sys_<mem|threads|events|tmem|sessions>=cur/limit applet_<...>=cur launches=n"
 netTest IP PORT [WORD]     -> console connects to IP:PORT, sends "nx-autodev netTest WORD" -> "OK connected ms= sent=" | "ERR connect errno="
 inputState                 -> "INPUT buttons=0x.. seen=0x.. lx= ly= rx= ry=" (seen = buttons since the previous inputState)
 fileList DIR [force]       -> "F <size> <name>" / "D - <name>" ... "END <n>"

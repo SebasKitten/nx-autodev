@@ -40,7 +40,7 @@ class State:
     jpeg = JPEG_1PX
     sd = None
     token = None
-    kit = "0.6.0"   # version reported by rebootCaps
+    kit = "0.6.1"   # version reported by rebootCaps
     grid = None   # (w, h, rgb) served by screenGrid / pixelAt / screenClass (default: black 160x90)
     boot = ["BOOT hw=mariko mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
             "ENTRY list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW (sysMMC)"]   # bootInfo reply (tests)
@@ -48,6 +48,7 @@ class State:
     launches = 3          # 0.5.0 launch counter (perfStat / sysCheck / sysinfo)
     sleep_handheld = 5    # 5 = Never
     sleep_console = 5
+    sessions = 500        # resStat system sessions in use
     input_seq = []        # inputState replies: (buttons, lx, ly[, seen]) per poll
 
 
@@ -188,6 +189,10 @@ class Handler(socketserver.StreamRequestHandler):
             elif cmd == "sysCheck":
                 reply("CHECK sleep_handheld=%d sleep_console=%d screen_lock=1 theme=0 sd_free=50000000000 sd_total=128000000000 "
                       "launches=%d uptime=%d" % (State.sleep_handheld, State.sleep_console, State.launches, int(time.time() - T0 + 600)))
+            elif cmd == "resStat":   # 0.6.1
+                reply("RES sys_mem=400000000/536870912 sys_threads=600/800 sys_events=700/900 sys_tmem=150/200 sys_sessions=%d/1200 "
+                      "applet_mem=0 applet_threads=0 applet_events=0 applet_tmem=0 applet_sessions=0 launches=%d"
+                      % (State.sessions, State.launches))
             elif cmd == "setSleep":   # 0.6.0
                 h, k = int(a[0]), int(a[1])
                 oh, ok_ = State.sleep_handheld, State.sleep_console

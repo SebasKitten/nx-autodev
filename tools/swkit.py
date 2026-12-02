@@ -27,8 +27,8 @@ import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.6.0"
-MIN_KIT = (0, 6, 0)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
+VERSION = "0.6.1"
+MIN_KIT = (0, 6, 1)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
@@ -1634,7 +1634,7 @@ def ensure_hbmenu(cfg, args, c):
             return st
         if st["screen"] == "picker":
             hold_click(c, "R", "A", 2000)
-        time.sleep(0.3)
+        time.sleep(0.1)
     raise SwkitError(f"hbmenu did not appear (screen {st['screen']})", EXIT_TIMEOUT, screen=st)
 
 
@@ -2084,6 +2084,42 @@ def _plan_name(table):
     return lambda x: inv.get(int(x), f"raw {int(x)}") if str(x).lstrip("-").isdigit() and int(x) >= 0 else None
 
 
+# free-count thresholds for a warning (memory is left out: the System pool is always ~99 % committed by design; threads
+# run near 90 % normally on HOS 22.5)
+RES_MIN_FREE = {"threads": 16, "events": 50, "sessions": 50, "tmem": 8}
+
+
+def res_warnings(res) -> list:
+    return [f"system {k}: {v['cur']}/{v['limit']} ({v['limit'] - v['cur']} free)" for k, v in res["system"].items()
+            if k in RES_MIN_FREE and v["limit"] > 0 and v["limit"] - v["cur"] < RES_MIN_FREE[k]]
+
+
+def read_resources(c) -> dict:
+    """resStat -> {"system": {res: {"cur", "limit", "pct"}}, "applet": {res: cur}, "launches": n}."""
+    ln = c.query("resStat", timeout=5)
+    if not ln.startswith("RES"):
+        raise SwkitError(ln)
+    out = {"system": {}, "applet": {}}
+    for kv in ln.split()[1:]:
+        k, v = kv.split("=", 1)
+        if k.startswith("sys_"):
+            cur, lim = (int(x) for x in v.split("/"))
+            out["system"][k[4:]] = {"cur": cur, "limit": lim, "pct": round(100 * cur / lim, 1) if lim > 0 else None}
+        elif k.startswith("applet_"):
+            out["applet"][k[7:]] = int(v)
+        elif k == "launches":
+            out["launches"] = int(v)
+    return out
+
+
+def cmd_resources(cfg, args):
+    """Kernel resources in use (System group: am, qlaunch, sysmodules; plus the applet pool). Run it before / after
+    launches: a value that grows with every launch is a leak (the R+A launch failures after ~80-180 launches)."""
+    with Conn(cfg["host"], cfg["port"]) as c:
+        r = read_resources(c)
+    return {"ok": True, **r, "warnings": res_warnings(r)}
+
+
 def cmd_settings(cfg, args):
     """Show the settings that matter for unattended use; --auto-sleep / --docked-sleep change Auto-Sleep (a console
     setting: agents ask the user first). Prints the old values so they can be restored."""
@@ -2281,6 +2317,14 @@ def cmd_doctor(cfg, args):
         n = k.get("launches", 0)
         add("launches since boot", "ok" if n < args.launch_warn else "warn", str(n),
             None if n < args.launch_warn else "R+A launches start failing after ~80-180 on HOS 22.x: swkit reboot (or run --reboot-after N)")
+        try:
+            res = read_resources(c)
+            w = res_warnings(res)
+            ss = res["system"].get("sessions", {})
+            add("kernel resources", "warn" if w else "ok", "; ".join(w) or f"system sessions {ss.get('cur')}/{ss.get('limit')}",
+                "close to a system limit (a leak?): swkit reboot" if w else None)
+        except SwkitError as e:
+            add("kernel resources", "warn", str(e))
         lines = boot_info_lines(c)
         plan = plan_reboot(parse_boot_info(lines), cfg.get("reboot_entry"), cfg.get("reboot_list", 0) or 0, cfg.get("kipmatch", ""))
         if plan["question"] or not plan["chain_ok"]:
@@ -2608,6 +2652,7 @@ def build_parser():
     p.add_argument("--every", type=float, default=1.0)
     p.add_argument("--duration", type=float, default=10.0)
     p.add_argument("--out", help="CSV file (default: <state>/perf/...)")
+    sp.add_parser("resources", help="kernel resources in use: System group (sessions, events, threads, memory) + applet pool")
     p = sp.add_parser("settings", help="show unattended-use settings; --auto-sleep never disables Auto-Sleep (ask the user first)")
     p.add_argument("--auto-sleep", help="handheld Auto-Sleep: " + " | ".join(HANDHELD_PLANS) + " (or a raw value 0-7)")
     p.add_argument("--docked-sleep", help="docked (TV) Auto-Sleep: " + " | ".join(CONSOLE_PLANS) + " (or a raw value 0-7)")
@@ -2654,7 +2699,7 @@ COMMANDS = {
     "get": cmd_get, "tail": cmd_tail, "put": cmd_put, "sync": cmd_sync, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
     "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "setup": cmd_setup, "install-sysmodule": cmd_install,
     "bench": cmd_bench, "mux": cmd_mux, "perf": cmd_perf, "doctor": cmd_doctor, "wake": cmd_wake, "symbolize": cmd_symbolize,
-    "macro": cmd_macro, "clip": cmd_clip, "settings": cmd_settings,
+    "macro": cmd_macro, "clip": cmd_clip, "settings": cmd_settings, "resources": cmd_resources,
 }
 NO_CONSOLE = ("mux", "symbolize")
 
