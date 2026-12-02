@@ -1,10 +1,21 @@
 # nx-autodev
 
-**Control a modded Nintendo Switch from your PC over Wi-Fi, so your scripts or an AI agent can test homebrew on real hardware without anyone touching the console.**
+**Automated testing on real Switch hardware for game ports and homebrew development: after each build, your scripts or an AI agent deploy, launch, drive and check your game over Wi-Fi, without anyone touching the console.**
 
-It presses buttons, takes screenshots, recognises what is on screen, copies files to the SD card, starts your app, captures its log output, symbolizes crash backtraces, logs clocks / temperatures / battery and reboots the console, then reports back in a form scripts and AI agents can read. Several consoles on the same network can be driven at once, for example one agent session per console, or one command on all of them.
+Made for the loop you repeat hundreds of times when porting a game or engine to the Switch, or developing a homebrew game or app:
 
-It is built for automation: every command returns one machine-readable result. You can also run commands by hand for one-off jobs (a screenshot, a button press, copying a file, a reboot), but there is no live remote-play view or gamepad-style control.
+| Step | What nx-autodev does |
+|---|---|
+| Deploy | uploads only the changed files of your build (verified on the console), then starts your NRO |
+| Run | captures your app's log output, screenshots and clocks / temperatures while it runs |
+| Drive | presses buttons, sticks and touch, or plays a recorded input macro |
+| Check | recognises the screen, compares it with a reference image, records a clip |
+| Crash | fetches the crash report and turns it into function + file:line, optionally with the last seconds of screen |
+| Repeat | reboots the console back to HOME on its own, so long or overnight test runs keep going |
+
+Typical uses: regression checks after each build, performance A/B tests with telemetry, reproducing a crash, letting an AI agent iterate on a port on real hardware.
+
+Several consoles on the same network can be driven at once (e.g. a retail Erista for correctness and an OLED for performance), one agent session per console or one command on all of them. Every command returns one machine-readable result. You can also run commands by hand for one-off jobs (a screenshot, a button press, copying a file, a reboot), but there is no live remote-play view or gamepad-style control.
 
 **How it differs from [sys-botbase](https://github.com/olliz0r/sys-botbase)** (which it is built on): sys-botbase gives you remote buttons and screenshots. nx-autodev keeps that and adds what an unattended dev loop needs: it is stable on current firmware (HOS 22.x), about 40× faster per command, can read the screen itself, transfers files, starts apps and reboots back to the HOME menu on its own, and refuses unsafe actions (e.g. pressing A when it is not sure what is selected). A PC tool, `swkit`, wraps all of it.
 
