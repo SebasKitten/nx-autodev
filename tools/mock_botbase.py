@@ -40,7 +40,7 @@ class State:
     jpeg = JPEG_1PX
     sd = None
     token = None
-    kit = "0.6.1"   # version reported by rebootCaps
+    kit = "0.6.3"   # version reported by rebootCaps
     grid = None   # (w, h, rgb) served by screenGrid / pixelAt / screenClass (default: black 160x90)
     boot = ["BOOT hw=mariko mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
             "ENTRY list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW (sysMMC)"]   # bootInfo reply (tests)
@@ -267,7 +267,7 @@ class Handler(socketserver.StreamRequestHandler):
                 else:
                     os.makedirs(os.path.dirname(p), exist_ok=True)
                     open(p, "wb").write(data)
-                    reply("OK %d total_us=1 rx_us=1 wait_us=0 wr_us=1 alloc_us=0 thread=%d" % (n, n > 256000))
+                    reply("OK %d sha256=%s total_us=1 rx_us=1 wait_us=0 wr_us=1 alloc_us=0 thread=%d" % (n, hashlib.sha256(data).hexdigest(), n > 256000))
             elif cmd == "fileHash":
                 if not a:
                     reply("ERR fileHash <path> [<path> ...]")

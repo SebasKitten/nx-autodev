@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.3 (2026-12-02)
+Sysmodule `exefs.nsp` SHA-256 `042C4ACDC77B44D9BEF7BE1809865D4FCB3198FB5CE08C852D5D2ABE35B376A1`. Fixes from a security / robustness review; all checked on the OLED and the Erista.
+
+Sysmodule:
+- Command lines are split in place into at most 256 words (`ERR too many arguments`). Before, three unchecked heap copies were made before the auth check, so one long line could crash the sysmodule without a token.
+- The rest of a split command line must arrive within 5 s in total (one byte every few seconds used to hold the service for hours); a `filePut` payload must keep at least 64 KB per 10 s, and a write error (SD full) closes the connection at once instead of draining the payload.
+- Touch / key / `clickSeq` answer `ERR busy` while the previous action runs (the main loop used to wait on its lock, e.g. for a long `touchHold`); `touch` / `touchDraw` at most 64 points, `touchHold` at most 60 s; allocation failures answered; `configure mainLoopSleepTime` / `buttonClickSleepTime` clamped to 1 s / 5 s; keyboard key bit shift fixed (undefined for keys > 63; `keyMod` pairs stayed misaligned after a skipped key).
+- A new client's poll slot no longer inherits the previous client's events (could drop a fresh connection at once).
+- With a token: unauthenticated clients are closed after 10 s, are evicted first at the client cap, and never push out an authenticated client active in the last 30 s; their lines don't count as activity.
+- Paths: components ending in `.` or a space are refused, a top-level name with `~` (FAT 8.3 alias) is protected; protected `filePut` swaps are journaled and repaired at boot.
+- `netTest`: non-blocking connect with a 3 s limit, reply length bounded (a long word could send stack memory).
+- `filePut` replies with the SHA-256 of what it received, hashed while the SD write runs (upload speed unchanged: 64 MB at 14.3 / 15.2 MB/s).
+- clickSeq's `done` is sent under the main loop's lock (could land inside another reply); the watchdog checks that the stuck command is still the same one before shutting its socket; `rebootTo hw=` is only a fallback when detection fails.
+
+swkit:
+- `put` / `sync` verify the console's SHA-256; uploads send exactly the announced size (a file growing during upload sent extra bytes that the console read as commands); `sync` hashes local files while the console hashes and stores the verified hash in its manifest.
+- Names from `fileList` with separators, `..` or control characters are refused (they become PC paths in `get` / `crashes --fetch`).
+- The protocol is UTF-8 both ways (non-ASCII file names); nxlink is always stopped when `run` ends or fails; ffmpeg concat paths with `'` are quoted.
+- MCP server: every call has a timeout, children get no stdin, `switch_cli` refuses `--force` / `--ignore-lease` / `--token` unless `SWKIT_MCP_ALLOW_FORCE=1`.
+- nxmux: output from consoles nobody registered is capped (1 MiB per stream, file rotated at 4 MiB).
+- swkit requires the sysmodule at 0.6.3.
+
 ## 0.6.2 (2026-12-02)
 swkit only; the sysmodule stays at 0.6.1 (`exefs.nsp` SHA-256 `5FC88211CD81D916FD05B2957BAD3CC9AA9DB3843C12C0D0C48C0643C621589F`).
 

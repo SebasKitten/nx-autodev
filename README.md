@@ -36,7 +36,7 @@ It is built for automation: every command returns one machine-readable result. Y
 | Screen recordings (MP4) | ✗ | ✓ ~30 fps, ~2 % frame-time cost (~1 % at 10 fps), optional telemetry track |
 | Last seconds of screen saved when your app crashes (opt-in) | ✗ | ✓ ~0.6 % frame-time cost at 5 fps, only when enabled |
 | Visual diff against a reference screenshot | ✗ | ✓ |
-| SD files: list / download / upload / sync / delete, any size | ✗ | ✓ (1.3 GB: up 14 MB/s, down 23 MB/s; `sync` compares SHA-256 on the console) |
+| SD files: list / download / upload / sync / delete, any size, uploads SHA-256 verified by the console | ✗ | ✓ (1.3 GB: up 14 MB/s, down 23 MB/s) |
 | Follow an app's log file on the SD card | ✗ | ✓ `tail -f` |
 | Start your NRO and capture its output | ✗ | ✓ (HOME → hbmenu → nxlink, verified on the console) |
 | Crash reports fetched + symbolized (function, file:line) | ✗ | ✓ |
@@ -47,7 +47,7 @@ It is built for automation: every command returns one machine-readable result. Y
 | Several consoles at once, per-session leases | ✗ | ✓ |
 | Agent tools (MCP server) | ✗ | ✓ |
 | Access token, write-protected system folders, memory poke off by default | ✗ | ✓ |
-| Watchdog: a command stuck on a socket or SD transfer is cut off after 45 s | ✗ | ✓ |
+| Watchdog + deadlines: a stuck or deliberately slow client can't hold the service | ✗ | ✓ |
 
 Using an AI agent? Point it at [AGENTS.md](AGENTS.md) (also in the release zip): setup, safety rules, the dev loop and recovery in one file.
 
@@ -79,7 +79,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.6.1`: `exefs.nsp` SHA-256 `5FC88211CD81D916FD05B2957BAD3CC9AA9DB3843C12C0D0C48C0643C621589F`. swkit requires the sysmodule at 0.6.1 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.6.3`: `exefs.nsp` SHA-256 `042C4ACDC77B44D9BEF7BE1809865D4FCB3198FB5CE08C852D5D2ABE35B376A1`. swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy the release zip's `atmosphere/` (or this repo's `sd/` contents) to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -191,7 +191,7 @@ Environment: `SWITCH_HOST`, `SWITCH_PORT`, `SWITCH_CONSOLE`, `SWITCH_CONSOLES`, 
 
 Uploads to several consoles run in parallel (one TCP connection each, nothing shared on the PC); the Wi-Fi airtime is shared. Measured with a PC on 1 Gbit Ethernet, 64 MB random file: OLED alone 14.5 MB/s, Erista alone 9.4 MB/s, both at once 8.0 + 8.3 MB/s (16.3 MB/s combined).
 
-Measured over Wi-Fi (OLED / Erista): command 2.4–2.7 ms, 10 pipelined commands 3–5 ms, screenshot ~44 ms, screen grid ~45 ms, reboot to HOME 33–38 s. 0.6.1, OLED: `launch` → app process 2.5 s, hbmenu on screen 4.3 s. OLED, 1.3 GB file: upload 14.3 MB/s, download 23.4 MB/s (`get` reports the SHA-256 of what it received; `put` checks the byte count, `sync` the console-side SHA-256). Erista: SD upload 6.7–9.5 MB/s, unchanged 22 MB `sync` 1.2 s.
+Measured over Wi-Fi (OLED / Erista): command 2.4–2.7 ms, 10 pipelined commands 3–5 ms, screenshot ~44 ms, screen grid ~45 ms, reboot to HOME 33–38 s. 0.6.1, OLED: `launch` → app process 2.5 s, hbmenu on screen 4.3 s. OLED, 1.3 GB file: upload 14.3 MB/s, download 23.4 MB/s (`put` / `sync` uploads are hashed on the console while they are written and compared with the PC's hash, at no measurable cost: 64 MB in 4.4 s = 15 MB/s with and without; `get` reports the SHA-256 of what it received). Erista: SD upload 6.7–9.5 MB/s, unchanged 22 MB `sync` 1.2 s.
 
 ### Remote reboot
 - `entry 0` = plain reboot: hekate boots its autoboot entry (or Atmosphère boots directly from a non-hekate reboot payload). This is the default; `swkit setup` tells you whether it is safe on this console.
@@ -224,9 +224,9 @@ netTest IP PORT [WORD]     -> console connects to IP:PORT, sends "nx-autodev net
 inputState                 -> "INPUT buttons=0x.. seen=0x.. lx= ly= rx= ry=" (seen = buttons since the previous inputState)
 fileList DIR [force]       -> "F <size> <name>" / "D - <name>" ... "END <n>"
 fileGet PATH [force] [off=B] [max=N] -> "FILE <n> size=<total>\n" + n bytes (a part with off / max; connection closed on a read error)
-filePut PATH N [force]     -> N raw bytes after the line -> "OK N ..." (written to .tmp, swapped in via .bak; N up to 1 TiB,
+filePut PATH N [force]     -> N raw bytes after the line -> "OK N sha256=<hex> ..." (written to .tmp, swapped in via .bak; N up to 1 TiB,
                               FAT32 cards stop at 4 GiB - 1; a bad or protected path is refused before the payload and the
-                              connection closed)
+                              connection closed; a write error or < 64 KB per 10 s closes it too)
 fileHash PATH [PATH ...]   -> "<sha256|-> <size|-1> PATH" per path, then "END <n> us=<t>"
 fileDel PATH [force]       -> "OK" (file) | "OK dir" (empty folder; never recursive)
 bootInfo                   -> "BOOT hw=.. mode=sys|emu|? autoboot=.. ..." + "ENTRY list=.. n=.. nand=.. stock=.. kips=.. name=.." + "END <n>"
@@ -234,13 +234,13 @@ rebootCaps                 -> "rebootTo 1 ... uptime=<s> kit=<version> auth=0|1 
 rebootTo E L [dry] [nounlock] [nandany] [chainok] [kipmatch=S] [hw=erista|mariko] [payload]
 auth TOKEN                 -> "OK" | "OK no token" | "ERR auth (connection closed)"
 ```
-Input commands have no acknowledgement: verify with a screen read. Upstream `getTitleID` attaches a debugger to the running app; `swkit` reads the title from `sysinfo`. Socket limits (HOS 22.5, `sb_efficiency = 1`): 4 client sockets (3 clients + one kept free for accept); a socket the sysmodule dropped stays allocated until the client closes it, so close on EOF.
+A command line has at most 256 words and must arrive within 5 s; `touch` / `touchDraw` take at most 64 points, `touchHold` at most 60 s, and a touch / key / `clickSeq` sent while the previous one runs answers `ERR busy`. Input commands have no acknowledgement: verify with a screen read. Upstream `getTitleID` attaches a debugger to the running app; `swkit` reads the title from `sysinfo`. Socket limits (HOS 22.5, `sb_efficiency = 1`): 4 client sockets (3 clients + one kept free for accept); a socket the sysmodule dropped stays allocated until the client closes it, so close on EOF.
 
 ### Security
 Without a token the service is open to the LAN. Files in `sdmc:/config/nx-autodev/`:
-- **`token`** (first line, 8–64 printable characters): every client must send `auth <token>` first; a wrong token closes the connection. Set it with `swkit put token.txt config/nx-autodev/token --force`, reboot, then pass `--token` / `SWITCH_TOKEN` / consoles.json `"token"`. Plain text: it keeps others out, it is not encryption.
+- **`token`** (first line, 8–64 printable characters): every client must send `auth <token>` first; a wrong token closes the connection. Unauthenticated connections are closed after 10 s and are the first to make room when a 4th client connects; they can never push out a logged-in client that was active in the last 30 s. Set it with `swkit put token.txt config/nx-autodev/token --force`, reboot, then pass `--token` / `SWITCH_TOKEN` / consoles.json `"token"`. Plain text: it keeps others out, it is not encryption.
 - **`allow_memory`** (empty file): enables upstream's `peek*` / `poke*` / `pointer*` / `freeze*`; off by default.
-- **Write-protected** (need `force`): `atmosphere/`, `bootloader/`, `Nintendo/`, `emummc/`, `config/nx-autodev/`, `payload.bin`, `boot.dat`, `boot.ini`, `exosphere.ini`, `hbmenu.nro`. **Read-protected**: `Nintendo/`, `emummc/`, `backup/`, `config/nx-autodev/`.
+- **Write-protected** (need `force`): `atmosphere/`, `bootloader/`, `Nintendo/`, `emummc/`, `config/nx-autodev/`, `payload.bin`, `boot.dat`, `boot.ini`, `exosphere.ini`, `hbmenu.nro`. **Read-protected**: `Nintendo/`, `emummc/`, `backup/`, `config/nx-autodev/`. A top-level name containing `~` (a possible FAT short alias such as `ATMOSP~1`) counts as protected for both; path components ending in `.` or a space are refused. A protected file replaced with `force` is journaled, so a power loss between the two renames restores the old file at the next boot. `force` is a plain argument: these rules prevent mistakes, they are not access control (use the token for that).
 
 ### Implementation changes against stock sys-botbase 2.5
 
@@ -253,7 +253,7 @@ Without a token the service is open to the LAN. Files in `sdmc:/config/nx-autode
 | `sysinfo`, file commands, `bootInfo`, `rebootTo`, auto-unlock, `launchTile` | Files, health, reboot back to HOME and app launch without touching the console. |
 | `perfStat`, `sysCheck`, `netTest`, `inputState`, launch counter | Telemetry without capture, a settings check, a console → PC firewall test, macro recording, and "reboot before R+A launches start failing". |
 | Token, memory commands off by default, protected paths, 3-client cap, release held buttons on disconnect | Keeps casual LAN clients and crashing scripts from doing damage. The token is plain text and the protected-path list guards against mistakes, not attackers (`force` is a plain argument). |
-| Bulk data sent in 32 KB poll-gated pieces; watchdog thread (45 s without progress → the client socket is shut down) | A single large `send()` could block forever inside the console's socket service and freeze the sysmodule. The watchdog covers socket and SD transfers inside a command, not every wait. |
+| Bulk data sent in 32 KB poll-gated pieces; watchdog thread (45 s without progress → the client socket is shut down); per-line and upload-rate deadlines; non-blocking `netTest` connect; busy replies instead of waiting on input locks; clamped `configure` values | A single large `send()` could block forever inside the console's socket service and freeze the sysmodule; slow or stalled clients could hold the single-threaded service. |
 | `setSleep`, `fileGet off= max=` | Auto-Sleep switch for unattended use; reading the end of a growing log. |
 
 ### Licence and attribution
