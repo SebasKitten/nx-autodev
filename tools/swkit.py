@@ -27,7 +27,7 @@ import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
@@ -1654,11 +1654,16 @@ def mux_ping(port=None, timeout=1.0):
         return None
 
 
-def ensure_mux():
-    """Make sure the PC-wide stdio mux runs. Returns (True, info) or (False, reason)."""
+def ensure_mux(auto=True):
+    """Make sure the PC-wide stdio mux runs. Returns (True, info) or (False, reason).
+    auto: started for a run / doctor -> marked, and release_mux() stops it once no run uses it (0.6.3: it used to stay up
+    for an hour and block other tools on TCP 28771). `swkit mux start` (auto=False) keeps it running until idle-exit."""
     port = mux_port()
+    marker = mux_dir() / "autostarted"
     r = mux_ping(port)
     if r:
+        if not auto:
+            marker.unlink(missing_ok=True)
         return True, r
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -1683,8 +1688,33 @@ def ensure_mux():
         time.sleep(0.1)
         r = mux_ping(port, 0.5)
         if r:
+            if auto:
+                marker.write_text(r, encoding="utf-8")
+            else:
+                marker.unlink(missing_ok=True)
             return True, r
     return False, "nxmux did not start (see mux.log in the state folder)"
+
+
+def release_mux():
+    """After a run / doctor: stop the mux if swkit started it for a run and nothing uses it any more (another run that
+    is still registered, or an open console stream, keeps it up; the mux itself checks, so a run starting meanwhile is
+    safe). Returns True when it stopped."""
+    marker = mux_dir() / "autostarted"
+    if not marker.exists():
+        return False
+    try:
+        with socket.create_connection(("127.0.0.1", mux_port()), timeout=2) as s:
+            s.sendall(b"NXMUX STOPIDLE\n")
+            s.settimeout(2)
+            r = s.recv(32).decode("ascii", "replace").strip()
+    except OSError:
+        marker.unlink(missing_ok=True)   # not running any more
+        return False
+    if r == "STOPPING":
+        marker.unlink(missing_ok=True)
+        return True
+    return False
 
 
 def cmd_mux(cfg, args):
@@ -1700,7 +1730,7 @@ def cmd_mux(cfg, args):
                 return {"ok": True, "running": False, "stopped": True}
         raise SwkitError("nxmux still answers after STOP", EXIT_ERR)
     if args.action == "start":
-        ok, info = ensure_mux()
+        ok, info = ensure_mux(auto=False)
         if not ok:
             raise SwkitError(info, EXIT_ERR)
     d = mux_dir()
@@ -1907,6 +1937,7 @@ def cmd_run(cfg, args):
                     target.unlink()
             except OSError:
                 pass
+            release_mux()
         text = logf.read_text(encoding="utf-8", errors="replace") if logf.exists() else ""
         nxtext = nxlog.read_text(encoding="utf-8", errors="replace")
         res = {"timed_out": timed_out, "exit": p.returncode, "s": round(time.monotonic() - t0, 1), "stdio": mode,
@@ -2647,6 +2678,7 @@ def cmd_doctor(cfg, args):
             finally:
                 if target.exists() and target.read_text(encoding="utf-8-sig").strip() == str(logf.resolve()):
                     target.unlink()
+                release_mux()
             if got:
                 add("app output path", "ok", f"console -> {pc}:{mux_port()} reaches the PC (nxlink stdio will arrive)")
             elif r.startswith("OK"):

@@ -11,7 +11,8 @@ with `nxlink -s` (the upload needs -s; nxlink's own server then fails to bind, w
 that IP the stream is appended to that path; on disconnect nxmux writes <dir>/<console_ip>.closed (same path as
 content). A newer connection from the same IP replaces the older one. Unregistered streams go to <ip>.unregistered.txt.
 
-Control (loopback only, first line of a connection): "NXMUX?" -> "NXMUX 1 pid=<pid>"; "NXMUX STOP" -> exits.
+Control (loopback only, first line of a connection): "NXMUX?" -> "NXMUX 1 pid=<pid>"; "NXMUX STOP" -> exits;
+"NXMUX STOPIDLE" -> exits only when no console stream is open and no run is registered (*.target): "STOPPING" | "BUSY".
 
 Run: python nxmux.py --dir DIR [--port 28771] [--idle-exit 3600]. Exits 2 at once if the port is already bound.
 swkit starts it by itself; it exits after --idle-exit seconds without a console connection.
@@ -154,6 +155,18 @@ def main(argv=None):
                     conn.sendall(b"NXMUX 1 pid=%d\n" % os.getpid())
                 finally:
                     conn.close()
+                return
+            if first.startswith(b"NXMUX STOPIDLE"):   # 0.6.3: sent by swkit after a run that started this mux
+                with lock:
+                    busy = bool(active)
+                busy = busy or any(f.endswith(".target") for f in os.listdir(a.dir))
+                try:
+                    conn.sendall(b"BUSY\n" if busy else b"STOPPING\n")
+                finally:
+                    conn.close()
+                if not busy:
+                    mlog("stop requested (idle, last run done)")
+                    stop.set()
                 return
             if first.startswith(b"NXMUX STOP"):
                 mlog("stop requested")

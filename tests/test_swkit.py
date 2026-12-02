@@ -678,6 +678,28 @@ class MuxTest(unittest.TestCase):
         self.assertTrue(r["running"])
         self.assertEqual(r["registered"]["127.0.0.1"], {"log": logs["127.0.0.1"], "closed": True})
 
+    def test_release_mux(self):
+        run(["mux", "stop"], self.env)
+        d = swkit.mux_dir()
+        for f in d.glob("*.target"):
+            f.unlink()
+        self.assertTrue(swkit.ensure_mux()[0])            # started for a run -> marked
+        (d / "10.0.0.9.target").write_text("x", encoding="utf-8")
+        self.assertFalse(swkit.release_mux())             # another run still registered: stays up
+        self.assertTrue(swkit.mux_ping())
+        (d / "10.0.0.9.target").unlink()
+        self.assertTrue(swkit.release_mux())              # last user gone: stopped
+        import time
+        for _ in range(30):
+            if not swkit.mux_ping(timeout=0.3):
+                break
+            time.sleep(0.1)
+        self.assertIsNone(swkit.mux_ping(timeout=0.3))
+        rc, r = run(["mux", "start"], self.env)           # started by hand: never auto-stopped
+        self.assertEqual(rc, 0, r)
+        self.assertFalse(swkit.release_mux())
+        self.assertTrue(swkit.mux_ping())
+
     def test_run_through_mux(self):
         srv, port = mock_botbase.start_in_thread()
         fake = os.path.join(self.tmp, "fake_nxlink.py")
