@@ -27,7 +27,7 @@ import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.6.5"
+VERSION = "0.6.6"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
@@ -755,7 +755,17 @@ def cmd_sysinfo(cfg, args):
         ln = c.query("sysinfo", timeout=4)
     if not ln.startswith("SYSINFO"):
         raise SwkitError("sysinfo not supported by this sysmodule", reply=ln)
-    return {"ok": True, **parse_kv(ln)}
+    out = {"ok": True, **parse_kv(ln)}
+    if args.wake_rate:   # 0.6.6: the sysmodule's own thread wakes per second, measured with no connection in between
+        if "wakes" not in out:
+            raise SwkitError("this sysmodule has no wakes= counter (0.6.6+)", EXIT_REFUSED)
+        time.sleep(args.wake_rate)
+        with Conn(cfg["host"], cfg["port"]) as c:
+            w2 = parse_kv(c.query("sysinfo", timeout=4))
+        d = int(w2["wakes"]) - int(out["wakes"])
+        out.update(wakes=int(w2["wakes"]), wakes_delta=d, wake_hz=round(d / args.wake_rate, 2),
+                   wake_note="includes the ~3 wakes the second connection itself causes")
+    return out
 
 
 def cmd_shot(cfg, args):
@@ -2906,7 +2916,8 @@ def build_parser():
     ap.add_argument("--version", action="version", version=VERSION)
     sp = ap.add_subparsers(dest="cmd", required=True)
     sp.add_parser("info", help="version, build features, running title, sysinfo, lease/alert state")
-    sp.add_parser("sysinfo", help="firmware, Atmosphere, hw, battery, perf mode, temperature, heap")
+    p = sp.add_parser("sysinfo", help="firmware, Atmosphere, hw, battery, perf mode, temperature, heap, launches, wakes")
+    p.add_argument("--wake-rate", type=float, default=0, metavar="S", help="also measure the sysmodule's idle wakes/s over S s")
     p = sp.add_parser("shot", help="save a JPEG screenshot")
     p.add_argument("output")
     p = sp.add_parser("grid", help="160x90 block-colour grid (PNG or raw RGB)")

@@ -412,6 +412,12 @@ class KitTest(KitBase):
         self.assertEqual(r["frames"], 10)
         self.assertTrue((Path(self.tmp) / "ring" / "frame_00009.jpg").exists())
 
+    def test_sysinfo_wake_rate(self):
+        rc, r = self.sw("sysinfo", "--wake-rate", "0.5")
+        self.assertEqual(rc, 0, r)
+        self.assertIn("wake_hz", r)
+        self.assertGreaterEqual(r["wakes_delta"], 0)
+
     def test_rm_empty_folder(self):
         os.makedirs(os.path.join(self.tmp, "sd", "switch", "gone dir", "inner"), exist_ok=True)
         rc, r = self.sw("rm", "switch/gone dir")
