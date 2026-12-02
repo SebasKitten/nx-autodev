@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.5 (2026-12-02)
+swkit only; the sysmodule stays at 0.6.3 (`exefs.nsp` SHA-256 `042C4ACDC77B44D9BEF7BE1809865D4FCB3198FB5CE08C852D5D2ABE35B376A1`).
+
+- Stdio listener registrations with a lease, for any launcher that boots with plain `nxlink -s` (CI, other test runners): `swkit mux register --log F [--ttl S]`, `mux refresh`, `mux unregister`, or two plain files (`<ip>.target` + `<ip>.lease` with the expiry in Unix seconds).
+- The listener stops itself (`nxmux.py --auto-stop GRACE`, 60 s for one swkit starts): no open stream and no live registration for GRACE seconds. A `.target` without a lease counts for 15 min, so a crashed client can't keep it up for ever. The reason (which registrations expired) goes to stdout and `mux.log`. This replaces 0.6.4's marker file / end-of-run check.
+- `swkit run` / `doctor` register with a lease (run: timeout + 120 s).
+- Stay-up mode: `swkit mux start [--idle-exit S]` (0 = never); switches a running auto-stop listener over (`NXMUX STAY`).
+- `NXMUX?` reports the listener's state folder; `register` / `run` / `doctor` refuse a listener on another state folder instead of starting a second one. `swkit mux` status shows each registration's remaining lease.
+
 ## 0.6.4 (2026-12-02)
 swkit only; the sysmodule stays at 0.6.3 (`exefs.nsp` SHA-256 `042C4ACDC77B44D9BEF7BE1809865D4FCB3198FB5CE08C852D5D2ABE35B376A1`).
 

@@ -117,7 +117,7 @@ Keys: `host`, `port` (6000), `reboot_entry` / `reboot_list` (0/0 = plain reboot)
 - One command on several consoles: `--console a,b[,c]` runs it on each in parallel (one child process per console) and prints one JSON object: `{"ok", "codes": {name: exit}, "results": {name: result}}`; exit = the worst child code. Output paths are made per console: folders (`--out`, `--fetch`, `--frames`) get a `<name>` subfolder, files (`shot`, `grid`, `perf --out`, `get`, `macro record`) get `.<name>` before the extension. Example: `swkit --console oled,erista run app.nro --perf-every 1`.
 - Several agents on one PC: share one state folder (`SWITCH_KIT_STATE`) so they see each other's leases. `run` / `reboot` / `install-sysmodule` take the lease themselves; take one with `swkit lease take --tag RUN` for longer sessions. Exit 3 = another owner drives that console.
 - Per console: at most 3 open connections (a 4th drops the least recently active one); `swkit` uses one short connection per command.
-- App output (`printf` via `nxlinkStdio()`) always goes to TCP 28771 on the PC, so one listener per PC must own that port. `swkit run` starts a shared one, `tools/nxmux.py`, on first use. Each run registers its console's IP, and nxmux writes that console's output into the run's `stdio.log`, so runs on several consoles work in parallel. A mux that `run` started is stopped again when the last registered run ends, so TCP 28771 is free for other tools between runs; `swkit mux start` keeps one running (exits after 1 h idle), `swkit mux stop` ends it. Windows: allow Python inbound on private networks, or no output arrives (`hint` in the run result). `--stdio direct` = nxlink's own server (one run per PC).
+- App output (`printf` via `nxlinkStdio()`) always goes to TCP 28771 on the PC, so one listener per PC must own that port. `swkit run` starts a shared one, `tools/nxmux.py`, on first use. Each run registers its console's IP, and nxmux writes that console's output into the run's `stdio.log`, so runs on several consoles work in parallel. A mux that `run` started exits by itself 60 s after the last stream and live registration, so TCP 28771 is free for other tools between runs; `swkit mux start [--idle-exit S]` keeps one running (stay-up mode, default 1 h without a stream, 0 = never), `swkit mux stop` ends it. Launchers that upload with plain `nxlink -s`: see *External launchers / CI* below. Windows: allow Python inbound on private networks, or no output arrives (`hint` in the run result). `--stdio direct` = nxlink's own server (one run per PC).
 
 ### Commands
 ```
@@ -143,7 +143,8 @@ swkit run app.nro [args] --shot-every 10     launch -> hbmenu -> NetLoader -> nx
 swkit perf [--every S] [--duration S] [--out F.csv]   clocks, SoC / PCB temperature, battery current / voltage
 swkit symbolize REPORT --elf F [--module M]  an Atmosphère crash report -> function + file:line per frame (addr2line)
 swkit macro play FILE [--speed X] [--dry] | macro record FILE [--duration S] [--hz N]
-swkit mux [status|start|stop]                the PC-wide stdio listener (no console needed)
+swkit mux [status|start [--idle-exit S]|stop]   the PC-wide stdio listener (no console needed)
+swkit mux register --log F [--ttl S] | refresh [--ttl S] | unregister   route a console's stdio for your own launcher
 swkit close                                  close the running title (verifies the close dialog before A)
 swkit ls DIR | get REMOTE LOCAL | put LOCAL REMOTE | rm REMOTE  [--force for protected paths] | crashes [--fetch DIR]
                                              get: a file, or a whole folder into LOCAL; rm: one file or one empty
@@ -163,6 +164,15 @@ swkit reboot [--entry N --list L] [--dry] [--kipmatch S] [--nand-any] [--chain-o
 swkit recover | lease take|release|show | alert [--clear] | bench | install-sysmodule NSP [--reboot]
 global: --console NAME[,NAME...] | --host IP [--port P] | --token T
 ```
+
+**External launchers / CI.** A script that boots with plain `nxlink -a <console> -s app.nro` (no `swkit run`) can still get each boot's output in its own file through the shared listener:
+```
+swkit --console oled mux register --log boots/run42.log --ttl 900   # starts the listener if needed
+nxlink -a 192.168.1.161 -s app.nro                                  # its own server fails to bind (expected)
+swkit --console oled mux refresh --ttl 900                          # only for gaps longer than the lease
+swkit --console oled mux unregister                                 # when the batch is done
+```
+Without swkit, write two files into `<SWITCH_KIT_STATE>/nxmux/`: `<console_ip>.target` (the log path) and `<console_ip>.lease` (expiry as Unix seconds); delete both to unregister. The listener appends the console's stream to the target and writes `<console_ip>.closed` when it ends. An auto-started listener stays up while a stream is open or a lease is live, and exits 60 s after that; a crashed launcher holds it at most until its lease runs out (a `.target` without `.lease` counts for 15 min). Why it stopped is written to `mux.log`. `register` refuses when a listener for another state folder already owns the port, instead of starting a second one. Protocol details: `tools/nxmux.py`.
 
 **Crash reports.** `run` lists `atmosphere/crash_reports/` before the launch and checks it after the app ends. A new report is downloaded into the run folder and symbolized: PC exactly, LR / stack return addresses at offset −4 (the call site), frames of other modules skipped. `addr2line` comes from `$ADDR2LINE`, PATH, `$DEVKITPRO/devkitA64/bin` or next to nxlink. Result: `crash.backtrace` like `"PC: crash_now (source/main.c:35) +0x22c"`. The error dialog ("The software was closed because an error occurred.", screen class `error`) is closed with A, so the next run can start.
 

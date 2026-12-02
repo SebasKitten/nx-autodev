@@ -676,29 +676,90 @@ class MuxTest(unittest.TestCase):
         rc, r = run(["mux"], self.env)
         self.assertEqual(rc, 0, r)
         self.assertTrue(r["running"])
-        self.assertEqual(r["registered"]["127.0.0.1"], {"log": logs["127.0.0.1"], "closed": True})
+        self.assertEqual(r["registered"]["127.0.0.1"], {"log": logs["127.0.0.1"], "closed": True, "lease_s": None})
 
-    def test_release_mux(self):
-        run(["mux", "stop"], self.env)
-        d = swkit.mux_dir()
-        for f in d.glob("*.target"):
-            f.unlink()
-        self.assertTrue(swkit.ensure_mux()[0])            # started for a run -> marked
-        (d / "10.0.0.9.target").write_text("x", encoding="utf-8")
-        self.assertFalse(swkit.release_mux())             # another run still registered: stays up
-        self.assertTrue(swkit.mux_ping())
-        (d / "10.0.0.9.target").unlink()
-        self.assertTrue(swkit.release_mux())              # last user gone: stopped
+    def _nxmux(self, d, port, *extra):
+        import subprocess
+        p = subprocess.Popen([sys.executable, os.path.join(HERE, "..", "tools", "nxmux.py"), "--dir", d, "--port", str(port)]
+                             + list(extra), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         import time
-        for _ in range(30):
-            if not swkit.mux_ping(timeout=0.3):
-                break
+        for _ in range(50):
+            if swkit.mux_ping(port, 0.3):
+                return p
             time.sleep(0.1)
-        self.assertIsNone(swkit.mux_ping(timeout=0.3))
-        rc, r = run(["mux", "start"], self.env)           # started by hand: never auto-stopped
-        self.assertEqual(rc, 0, r)
-        self.assertFalse(swkit.release_mux())
-        self.assertTrue(swkit.mux_ping())
+        p.kill()
+        self.fail("nxmux did not start")
+
+    def test_auto_stop_lease_and_reason(self):
+        import time
+        d = os.path.join(self.tmp, "mux_lease")
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "10.0.0.7.lease"), "w").write("%.1f" % (time.time() + 2))
+        open(os.path.join(d, "10.0.0.7.target"), "w").write("x.log")
+        port = free_port()
+        p = self._nxmux(d, port, "--auto-stop", "1")
+        self.assertIn("auto_stop=1", swkit.mux_ping(port))
+        time.sleep(1.5)
+        self.assertIsNone(p.poll())                       # lease still live
+        out, _ = p.communicate(timeout=10)                # lease ends at 2 s, + 1 s grace
+        self.assertIn("auto-stop", out)
+        self.assertIn("10.0.0.7 (lease expired", out)
+        self.assertIn("expired: 10.0.0.7", open(os.path.join(d, "mux.log"), encoding="utf-8").read())
+
+    def test_auto_stop_legacy_target(self):
+        import time
+        d = os.path.join(self.tmp, "mux_legacy")
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "10.0.0.8.target"), "w").write("x.log")   # old-style client: no lease file
+        port = free_port()
+        t = time.time()
+        p = self._nxmux(d, port, "--auto-stop", "1", "--legacy-ttl", "2")
+        out, _ = p.communicate(timeout=10)
+        self.assertGreaterEqual(time.time() - t, 2.0)
+        self.assertIn("no lease, written", out)
+
+    def test_register_refresh_stay_unregister(self):
+        port = free_port()
+        env = dict(self.env, SWITCH_NXMUX_PORT=str(port))
+        log = os.path.join(self.tmp, "ext", "boot1.log")
+        try:
+            rc, r = run(["mux", "register", "--ip", "10.0.0.9", "--log", log], env)
+            self.assertEqual(rc, 0, r)
+            rc, r = run(["mux"], env)
+            self.assertEqual((r["running"], r["auto_stop"]), (True, 60.0), r)   # started for a registration: auto-stop
+            self.assertGreater(r["registered"]["10.0.0.9"]["lease_s"], 800)
+            self.assertTrue(swkit._same_dir(r["mux_dir"], r["dir"]))
+            rc, r = run(["mux", "refresh", "--ip", "10.0.0.9", "--ttl", "30"], env)
+            self.assertEqual(rc, 0, r)
+            rc, r = run(["mux"], env)
+            self.assertLessEqual(r["registered"]["10.0.0.9"]["lease_s"], 30)
+            rc, r = run(["mux", "start", "--idle-exit", "0"], env)   # stay-up mode from now on
+            self.assertEqual(rc, 0, r)
+            rc, r = run(["mux"], env)
+            self.assertEqual(r["auto_stop"], 0.0, r)
+            rc, r = run(["mux", "unregister", "--ip", "10.0.0.9", "--log", log + ".other"], env)
+            self.assertFalse(r["unregistered"])               # points elsewhere: left alone
+            rc, r = run(["mux", "unregister", "--ip", "10.0.0.9"], env)
+            self.assertTrue(r["unregistered"])
+            rc, r = run(["mux", "refresh", "--ip", "10.0.0.9"], env)
+            self.assertNotEqual(rc, 0)
+        finally:
+            run(["mux", "stop"], env)
+
+    def test_register_reports_other_state_folder(self):
+        port = free_port()
+        other = os.path.join(self.tmp, "other_state_mux")
+        p = self._nxmux(other, port, "--idle-exit", "0")
+        try:
+            env = dict(self.env, SWITCH_NXMUX_PORT=str(port))
+            rc, r = run(["mux", "register", "--ip", "10.0.0.10", "--log", os.path.join(self.tmp, "b.log")], env)
+            self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+            self.assertIn("another state folder", r["error"])
+            self.assertIn("other_state_mux", r["error"])
+            self.assertFalse(os.path.exists(os.path.join(self.env["SWITCH_KIT_STATE"], "nxmux", "10.0.0.10.target")))
+        finally:
+            p.kill()
+            p.communicate()
 
     def test_run_through_mux(self):
         srv, port = mock_botbase.start_in_thread()
