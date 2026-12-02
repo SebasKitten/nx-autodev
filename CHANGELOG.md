@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.4 (2026-12-02)
+swkit only; the sysmodule stays at 0.6.3 (`exefs.nsp` SHA-256 `042C4ACDC77B44D9BEF7BE1809865D4FCB3198FB5CE08C852D5D2ABE35B376A1`).
+
+- The stdio mux that `run` / `doctor` start is stopped again when the last registered run ends (`NXMUX STOPIDLE`: the mux itself checks that no console stream is open and no run is registered). It used to stay up for an hour and keep TCP 28771 from other tools, such as another project's own nxlink listener. A mux started with `swkit mux start` keeps running as before.
+
 ## 0.6.3 (2026-12-02)
 Sysmodule `exefs.nsp` SHA-256 `042C4ACDC77B44D9BEF7BE1809865D4FCB3198FB5CE08C852D5D2ABE35B376A1`. Fixes from a security / robustness review; all checked on the OLED and the Erista.
 
