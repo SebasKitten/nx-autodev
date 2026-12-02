@@ -1,7 +1,7 @@
 # Changelog
 
-## 0.6.6 (unreleased: device check pending)
-Sysmodule `exefs.nsp` SHA-256 `955A58A141DD941FED0D0AF5CF558019881B0F874C378DC5516153ADC1B7B6C4`.
+## 0.6.6 (2026-12-02)
+Sysmodule `exefs.nsp` SHA-256 `955A58A141DD941FED0D0AF5CF558019881B0F874C378DC5516153ADC1B7B6C4`. Checked on the OLED and the Erista: thread wakes 0.45-0.5 /s with an application running and 1.3 /s at HOME; 50 pipelined commands 54.5 → 52.9 ms; auto-unlock after reboot 10.6 s (OLED).
 
 Quiet while idle (the sysmodule runs on core 3 only, but shares the L2 cache and memory bus with the game's cores):
 - The touch / key / clickSeq workers block on an event the command signals instead of polling every 1 ms (upstream code: ~1000 wakes/s for the whole uptime). A command now starts its worker at once instead of within 1 ms; `ERR busy` is unchanged. A `touchCancel` / `clickCancel` sent while idle no longer cancels the next action.
