@@ -289,6 +289,62 @@ class KitTest(KitBase):
         self.assertIn(b"protected", data)
         self.assertIn(b"connection closed", data)
 
+    def test_get_folder(self):
+        d = os.path.join(self.tmp, "sd", "switch", "logs dir")
+        os.makedirs(os.path.join(d, "sub"), exist_ok=True)
+        open(os.path.join(d, "a.log"), "wb").write(b"A" * 700000)
+        open(os.path.join(d, "sub", "b.log"), "wb").write(b"B")
+        dest = os.path.join(self.tmp, "pulled")
+        rc, r = self.sw("get", "switch/logs dir", dest)
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(sorted(f["name"] for f in r["files"]), ["a.log", "sub/b.log"])
+        self.assertEqual(open(os.path.join(dest, "sub", "b.log"), "rb").read(), b"B")
+        self.assertEqual(os.path.getsize(os.path.join(dest, "a.log")), 700000)
+        rc, r = self.sw("get", "switch/no such thing", dest)
+        self.assertNotEqual(rc, 0)
+
+    def test_tail(self):
+        f = os.path.join(self.tmp, "sd", "switch", "app.log")
+        open(f, "w").write("".join("line %d\n" % i for i in range(100)))
+        rc, r = self.sw("tail", "switch/app.log", "-n", "3")
+        self.assertEqual((rc, r["lines"]), (0, ["line 97", "line 98", "line 99"]), r)
+        rc, r = self.sw("tail", "switch/app.log", "-n", "2", "--bytes", "20")   # partial first line dropped
+        self.assertEqual(r["lines"], ["line 98", "line 99"], r)
+        import threading, time
+        def grow():
+            time.sleep(0.4)
+            with open(f, "a", newline="\n") as h:
+                h.write("new 1\nnew 2\n")
+        th = threading.Thread(target=grow)
+        th.start()
+        out = os.path.join(self.tmp, "tail.txt")
+        buf = io.StringIO()
+        old = dict(os.environ)
+        os.environ.update(self.env)
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                rc = swkit.main(self.base + ["tail", "switch/app.log", "-n", "1", "-f", "--interval", "0.1",
+                                             "--duration", "1.2", "--out", out])
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        th.join()
+        lines = buf.getvalue().splitlines()
+        self.assertEqual(rc, 0)
+        self.assertEqual(lines[0], "line 99")
+        self.assertIn("new 2", lines)
+        self.assertEqual(json.loads(lines[-1])["followed_bytes"], 12)
+        self.assertIn("new 1", open(out).read())
+
+    def test_clip_frames(self):
+        out = os.path.join(self.tmp, "c.mp4")
+        rc, r = self.sw("clip", out, "--seconds", "0.5", "--frames-only")
+        self.assertEqual(rc, 0, r)
+        self.assertGreater(r["frames"], 3)
+        self.assertTrue(open(os.path.join(r["frames_dir"], "frame_00000.jpg"), "rb").read().startswith(b"\xff\xd8"))
+        rc, r = self.sw("clip", out, "--seconds", "0.5", "--fps", "4", "--frames-only")
+        self.assertLessEqual(r["frames"], 4, r)
+
     def test_rm_empty_folder(self):
         os.makedirs(os.path.join(self.tmp, "sd", "switch", "gone dir", "inner"), exist_ok=True)
         rc, r = self.sw("rm", "switch/gone dir")
@@ -301,6 +357,20 @@ class KitTest(KitBase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "sd", "switch", "gone dir")))
         rc, r = self.sw("rm", "atmosphere")
         self.assertIn("protected", r["error"])
+
+    def test_sync_delete_guards(self):
+        src = os.path.join(self.tmp, "one")
+        os.makedirs(src, exist_ok=True)
+        open(os.path.join(src, "x.bin"), "wb").write(b"x")
+        rc, r = self.sw("sync", src, "switch", "--delete")   # top-level folder
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+        d = os.path.join(self.tmp, "sd", "switch", "many")
+        os.makedirs(d, exist_ok=True)
+        for i in range(30):
+            open(os.path.join(d, "f%d" % i), "wb").write(b"1")
+        rc, r = self.sw("sync", src, "switch/many", "--delete")   # would wipe 30 of 30
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+        self.assertEqual(len(os.listdir(d)), 30)
 
     def test_put_reports_device_timing(self):
         src = os.path.join(self.tmp, "t.bin")
@@ -681,6 +751,17 @@ class DevAidsTest(KitBase):
         self.assertIn("func_438100", r["backtrace"][1])   # PC: exact offset
         self.assertIn("func_434ca8", r["backtrace"][0])   # LR: offset - 4 (call site)
 
+    def test_settings_auto_sleep(self):
+        mock_botbase.State.sleep_handheld = 2
+        try:
+            rc, r = self.sw("settings")
+            self.assertEqual((rc, r["auto_sleep"]), (0, "5m"), r)
+            rc, r = self.sw("settings", "--auto-sleep", "never")
+            self.assertEqual((rc, r["auto_sleep"]), (0, {"old": "5m", "new": "never"}), r)
+            self.assertEqual(mock_botbase.State.sleep_handheld, 5)
+        finally:
+            mock_botbase.State.sleep_handheld = 5
+
     def test_fan_out(self):
         cj = os.path.join(self.tmp, "consoles_fan.json")
         json.dump({"a": {"host": "127.0.0.1", "port": self.port}, "b": {"host": "127.0.0.1", "port": self.port}}, open(cj, "w"))
@@ -744,17 +825,42 @@ class UnreachableTest(unittest.TestCase):
         self.assertEqual(rc, swkit.EXIT_UNREACHABLE, r)
 
 
+class McpTest(KitBase):
+    """tools/swkit_mcp.py over stdio against the mock."""
+
+    def test_list_and_call(self):
+        import subprocess
+        reqs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "switch_info", "arguments": {"host": "127.0.0.1"}}},
+                {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "switch_shot", "arguments": {"host": "127.0.0.1"}}},
+                {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "nope", "arguments": {}}}]
+        env = dict(os.environ, **self.env, SWITCH_PORT=str(self.port))
+        p = subprocess.run([sys.executable, os.path.join(HERE, "..", "tools", "swkit_mcp.py")],
+                           input="".join(json.dumps(r) + "\n" for r in reqs), capture_output=True, text=True, env=env, timeout=60)
+        out = {r["id"]: r for r in map(json.loads, p.stdout.splitlines())}
+        self.assertEqual(sorted(out), [1, 2, 3, 4, 5])
+        self.assertEqual(out[1]["result"]["serverInfo"]["name"], "nx-autodev")
+        names = [t["name"] for t in out[2]["result"]["tools"]]
+        self.assertIn("switch_run", names)
+        info = json.loads(out[3]["result"]["content"][0]["text"])
+        self.assertTrue(info["kit"], info)
+        self.assertEqual(out[4]["result"]["content"][0]["type"], "image")
+        self.assertIn("error", out[5])
+
+
 class OldKitTest(KitBase):
     def tearDown(self):
-        mock_botbase.State.kit = "0.5.2"
+        mock_botbase.State.kit = "0.6.0"
         swkit._KIT.clear()
 
     def test_old_sysmodule_refused(self):
-        mock_botbase.State.kit = "0.5.1"
+        mock_botbase.State.kit = "0.5.2"
         swkit._KIT.clear()
         rc, r = self.sw("sysinfo")
         self.assertEqual(rc, swkit.EXIT_REFUSED, r)
-        self.assertIn("0.5.2", r["error"])
+        self.assertIn("0.6.0", r["error"])
         rc, r = self.sw("info")   # info still answers and says it is unsupported
         self.assertEqual((rc, r["supported"]), (0, False), r)
 

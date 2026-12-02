@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -26,8 +27,8 @@ import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.5.2"
-MIN_KIT = (0, 5, 2)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
+VERSION = "0.6.0"
+MIN_KIT = (0, 6, 0)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
@@ -697,7 +698,7 @@ def to_home(cfg, tile=0, any_home=False, unlock_armed=True, timeout=240, frames_
                         time.sleep(0.7)
                         continue
                 elif scr == "lock3" and n_lock < 3 and time.monotonic() - last_lock >= 3:
-                    press(c, "ZR", times=3, gap_ms=300)   # Screen Lock: the same button three times
+                    press(c, "ZR", times=3, gap_ms=100)   # Screen Lock: the same button three times
                     n_lock += 1
                     last_lock = time.monotonic()
                     log(f"Screen Lock: ZR x3 ({n_lock})")
@@ -926,12 +927,15 @@ def cmd_ls(cfg, args):
     return {"ok": True, "path": args.path, "entries": entries}
 
 
-def _get_header(c, path, force=False) -> int:
-    c.send(f"fileGet {sd_path(path)}" + (" force" if force else ""))
+def _get_header(c, path, force=False, off=None, maximum=None, total=False):
+    """Send fileGet and read the header -> byte count (or (count, file size) with total=True)."""
+    c.send(f"fileGet {sd_path(path)}" + (" force" if force else "") + (f" off={off}" if off is not None else "")
+           + (f" max={maximum}" if maximum is not None else ""))
     hdr = c.line(timeout=15)
     if not hdr.startswith("FILE "):
         raise SwkitError(hdr or "fileGet: no reply")
-    return int(hdr.split()[1])
+    n = int(hdr.split()[1])
+    return (n, int(parse_kv(hdr).get("size", n))) if total else n
 
 
 def remote_get(c, path, force=False) -> bytes:
@@ -968,12 +972,87 @@ def remote_get_to(c, path, dest: Path, force=False) -> dict:
 
 
 def cmd_get(cfg, args):
+    """A file, or a whole folder (recursive) when REMOTE is a folder: LOCAL is then the destination folder."""
     p = Path(args.local)
-    if p.is_dir() or args.local.endswith(("/", "\\")):
-        p = p / Path(args.remote).name
     with Conn(cfg["host"], cfg["port"], timeout=20) as c:
-        r = remote_get_to(c, args.remote, p, args.force)
-    return {"ok": True, "file": str(p.resolve()), **r}
+        tree = None
+        try:
+            if p.is_dir() or args.local.endswith(("/", "\\")):
+                fp = p / Path(args.remote.rstrip("/")).name
+            else:
+                fp = p
+            r = remote_get_to(c, args.remote, fp, args.force)
+            return {"ok": True, "file": str(fp.resolve()), **r}
+        except SwkitError as e:
+            if "cannot open" not in str(e):
+                raise
+            try:
+                file_list(c, args.remote, args.force)   # a folder (possibly empty)?
+            except SwkitError:
+                raise SwkitError(f"{args.remote}: no such file or folder on the SD card")
+            tree = _remote_tree(c, args.remote.strip("/"), args.force)
+            p.mkdir(parents=True, exist_ok=True)
+        base = args.remote.strip("/")
+        t, total, files = time.perf_counter(), 0, []
+        for rel in sorted(tree):
+            r = remote_get_to(c, f"{base}/{rel}", p / Path(*rel.split("/")), args.force)
+            total += r["bytes"]
+            files.append({"name": rel, "bytes": r["bytes"], "sha256": r["sha256"]})
+        s = time.perf_counter() - t
+    return {"ok": True, "folder": str(p.resolve()), "files": files, "bytes": total, "s": round(s, 2),
+            "mb_s": round(total / 1e6 / max(s, 1e-6), 2)}
+
+
+def cmd_tail(cfg, args):
+    """Last lines of an SD text file; --follow prints new text as the file grows (one poll per --interval) until
+    --duration / Ctrl+C, then one JSON summary line. A file that shrinks (rewritten) is read again from the start."""
+    with Conn(cfg["host"], cfg["port"], timeout=15) as c:
+        n, size = _get_header(c, args.remote, args.force, off=0, maximum=0, total=True)
+        start = max(0, size - args.bytes)
+        buf = bytearray()
+        n, size = _get_header(c, args.remote, args.force, off=start, total=True)
+        c.stream(n, buf.extend)
+        text = bytes(buf).decode("utf-8", "replace")
+        lines = text.splitlines()
+        if start > 0 and lines:
+            lines = lines[1:]   # first line is cut
+        lines = lines[-args.lines:] if args.lines else lines
+        pos = start + n
+        if not args.follow:
+            return {"ok": True, "remote": args.remote, "size": size, "lines": lines}
+        out = open(args.out, "a", encoding="utf-8") if args.out else None
+        for ln in lines:
+            print(ln, flush=True)
+            if out:
+                out.write(ln + "\n")
+        t0, got, resets = time.monotonic(), 0, 0
+        try:
+            while not args.duration or time.monotonic() - t0 < args.duration:
+                time.sleep(args.interval)
+                n, size = _get_header(c, args.remote, args.force, off=pos, maximum=4 << 20, total=True)
+                if size < pos:   # truncated / rewritten
+                    c.stream(n, lambda b: None)
+                    pos, resets = 0, resets + 1
+                    continue
+                if n:
+                    chunk = bytearray()
+                    c.stream(n, chunk.extend)
+                    pos += n
+                    got += n
+                    txt = bytes(chunk).decode("utf-8", "replace")
+                    sys.stdout.write(txt)
+                    sys.stdout.flush()
+                    if out:
+                        out.write(txt)
+                        out.flush()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if out:
+                out.close()
+    print()
+    return {"ok": True, "remote": args.remote, "size": size, "followed_bytes": got, "rewrites": resets,
+            "s": round(time.monotonic() - t0, 1)}
 
 
 _ESC = {ord(" "): "%20", ord("%"): "%25"}
@@ -1060,13 +1139,13 @@ def _remote_hashes(c, paths, sizes) -> dict:
     return out
 
 
-def _remote_tree(c, base: str) -> dict:
+def _remote_tree(c, base: str, force=False) -> dict:
     """rel path -> size for every file under SD folder base (recursive)."""
     out, todo = {}, [""]
     while todo:
         d = todo.pop()
         full = f"{base}/{d}".strip("/") if d else base
-        for kind, size, name in file_list(c, full, missing_ok=True):
+        for kind, size, name in file_list(c, full, force, missing_ok=True):
             rel = f"{d}/{name}" if d else name
             if kind == "D":
                 todo.append(rel)
@@ -1115,6 +1194,13 @@ def cmd_sync(cfg, args):
     c = Conn(cfg["host"], cfg["port"], timeout=30)
     try:
         remote = _remote_tree(c, base)
+        extra = sorted(set(remote) - set(files))
+        if args.delete and not args.force:   # guard against a wrong local folder wiping an SD folder
+            if base.count("/") < 1:
+                raise SwkitError(f"--delete needs an app folder at least two levels deep (e.g. switch/myapp), not {base or 'the SD root'!r}", EXIT_REFUSED)
+            if len(extra) > 20 and len(extra) > len(remote) // 2:
+                raise SwkitError(f"--delete would remove {len(extra)} of {len(remote)} files in {base}: wrong local folder? "
+                                 "(--dry lists them; --force skips this check)", EXIT_REFUSED)
         cand = [r for r in files if remote.get(r) == lst[r].st_size]
         need = [r for r in files if remote.get(r) != lst[r].st_size]
         trusted = [r for r in cand if man.get(r, [None, None])[:2] == [lst[r].st_size, lst[r].st_mtime_ns]]
@@ -1150,7 +1236,6 @@ def cmd_sync(cfg, args):
                 up.append(r)
                 sent += lst[r].st_size
                 man[r] = [lst[r].st_size, lst[r].st_mtime_ns, None]
-        extra = sorted(set(remote) - set(files))
         if args.delete and not args.dry:
             for r in extra:
                 ln = c.query(f"fileDel {sd_path(full(r))}" + (" force" if args.force else ""))
@@ -1977,6 +2062,131 @@ def cmd_perf(cfg, args):
     return {"ok": s["samples"] > 0, "every_s": args.every, **s, "last": pl.rows[-1] if pl.rows else None}
 
 
+# ---------------------------------------------------------------- 0.6.0: console settings
+
+HANDHELD_PLANS = {"1m": 0, "3m": 1, "5m": 2, "10m": 3, "30m": 4, "never": 5}
+CONSOLE_PLANS = {"1h": 0, "2h": 1, "3h": 2, "6h": 3, "12h": 4, "never": 5}
+
+
+def _plan(v, table) -> int:
+    """Plan name -> value; a raw number 0-7 is passed through (restores values outside the known names, e.g. plan 6)."""
+    if not v:
+        return -1
+    if v in table:
+        return table[v]
+    if v.isdigit() and int(v) <= 7:
+        return int(v)
+    raise SwkitError(f"unknown plan {v!r}: one of {', '.join(table)} or a raw value 0-7", EXIT_USAGE)
+
+
+def _plan_name(table):
+    inv = {v: k for k, v in table.items()}
+    return lambda x: inv.get(int(x), f"raw {int(x)}") if str(x).lstrip("-").isdigit() and int(x) >= 0 else None
+
+
+def cmd_settings(cfg, args):
+    """Show the settings that matter for unattended use; --auto-sleep / --docked-sleep change Auto-Sleep (a console
+    setting: agents ask the user first). Prints the old values so they can be restored."""
+    with Conn(cfg["host"], cfg["port"]) as c:
+        if args.auto_sleep or args.docked_sleep:
+            check_lease(cfg, args)
+            h = _plan(args.auto_sleep, HANDHELD_PLANS)
+            k = _plan(args.docked_sleep, CONSOLE_PLANS)
+            ln = c.query(f"setSleep {h} {k}", timeout=5)
+            if not ln.startswith("OK"):
+                raise SwkitError(ln)
+            old = {kk: v.split("->") for kk, v in (x.split("=") for x in ln.split()[1:])}
+            nh, nc = _plan_name(HANDHELD_PLANS), _plan_name(CONSOLE_PLANS)
+            return {"ok": True, "auto_sleep": {"old": nh(old["sleep_handheld"][0]), "new": nh(old["sleep_handheld"][1])},
+                    "docked_sleep": {"old": nc(old["sleep_console"][0]), "new": nc(old["sleep_console"][1])}}
+        k = parse_kv(c.query("sysCheck", timeout=5))
+    return {"ok": True, "auto_sleep": _plan_name(HANDHELD_PLANS)(k.get("sleep_handheld")),
+            "docked_sleep": _plan_name(CONSOLE_PLANS)(k.get("sleep_console")),
+            "screen_lock": k.get("screen_lock") == 1, "theme": {0: "white", 1: "black"}.get(k.get("theme"), k.get("theme"))}
+
+
+# ---------------------------------------------------------------- 0.6.0: repro clips
+
+def find_ffmpeg():
+    """ffmpeg from $FFMPEG or PATH; None when missing (clip then keeps the frames only)."""
+    if os.environ.get("FFMPEG") and Path(os.environ["FFMPEG"]).is_file():
+        return os.environ["FFMPEG"]
+    for n in ("ffmpeg", "ffmpeg.exe"):
+        for d in os.environ.get("PATH", "").split(os.pathsep):
+            if d and Path(d, n).is_file():
+                return str(Path(d, n))
+    return None
+
+
+def record_frames(c, seconds, fps, folder: Path) -> list:
+    """Screenshots as fast as the link allows (two requests in flight), or at most fps per second.
+    Returns [(t_seconds, file)] with the PC arrival time of each frame."""
+    folder.mkdir(parents=True, exist_ok=True)
+    frames, inflight, t0 = [], 0, time.monotonic()
+    gap = 1.0 / fps if fps else 0.0
+    next_req = t0
+    while True:
+        now = time.monotonic()
+        recording = now - t0 < seconds
+        while recording and inflight < 2 and now >= next_req:
+            c.send("pixelPeekBin")
+            inflight += 1
+            next_req = max(next_req + gap, now) if gap else now
+        if not inflight:
+            if not recording:
+                break
+            time.sleep(max(0.0, next_req - now))
+            continue
+        hdr = c.line(timeout=10)
+        if not hdr.startswith("JPG "):
+            raise SwkitError(f"pixelPeekBin: {hdr}")
+        data = c.exact(int(hdr.split()[1]))
+        inflight -= 1
+        f = folder / f"frame_{len(frames):05d}.jpg"
+        f.write_bytes(data)
+        frames.append((time.monotonic() - t0, f))
+    return frames
+
+
+def encode_clip(frames, out: Path, ffmpeg, fps_out=30) -> dict:
+    """Frames with their real timestamps -> constant-rate H.264 MP4 (concat demuxer with per-frame durations)."""
+    lst = out.with_suffix(".txt")
+    with open(lst, "w", encoding="utf-8") as h:
+        for i, (t, f) in enumerate(frames):
+            nxt = frames[i + 1][0] if i + 1 < len(frames) else t + (t - frames[i - 1][0] if i else 0.05)
+            h.write(f"file '{f.resolve().as_posix()}'\nduration {max(nxt - t, 0.001):.4f}\n")
+        h.write(f"file '{frames[-1][1].resolve().as_posix()}'\n")
+    cmd = [ffmpeg, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-vf", f"fps={fps_out}",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", str(out)]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    lst.unlink(missing_ok=True)
+    if p.returncode:
+        raise SwkitError(f"ffmpeg failed: {p.stderr.strip()[-300:]}")
+    return {"video": str(out.resolve()), "bytes": out.stat().st_size}
+
+
+def cmd_clip(cfg, args):
+    """Record the screen for --seconds into an MP4 (needs ffmpeg) plus the JPEG frames. Read-only: no lease needed."""
+    out = Path(args.output)
+    folder = Path(args.frames) if args.frames else out.with_name(out.stem + "_frames")
+    with Conn(cfg["host"], cfg["port"], timeout=15) as c:
+        frames = record_frames(c, args.seconds, args.fps, folder)
+    if not frames:
+        raise SwkitError("no frames captured")
+    span = frames[-1][0] - frames[0][0]
+    res = {"ok": True, "frames": len(frames), "frames_dir": str(folder.resolve()), "s": round(frames[-1][0], 2),
+           "fps": round((len(frames) - 1) / span, 1) if span > 0 else None}
+    ff = None if args.frames_only else find_ffmpeg()
+    if ff:
+        res.update(encode_clip(frames, out, ff))
+        if not args.keep_frames and not args.frames:
+            shutil.rmtree(folder, ignore_errors=True)
+            res.pop("frames_dir")
+    elif not args.frames_only:
+        res["note"] = "ffmpeg not found ($FFMPEG or PATH): kept the JPEG frames only"
+    return res
+
+
 # ---------------------------------------------------------------- 0.5.0: wake, doctor
 
 def cmd_wake(cfg, args):
@@ -2002,7 +2212,7 @@ def cmd_wake(cfg, args):
                 if st["screen"] == "start":
                     press(c, "ZR")
                 elif st["screen"] == "lock3":
-                    press(c, "ZR", times=3, gap_ms=300)
+                    press(c, "ZR", times=3, gap_ms=100)
                 else:
                     break
                 time.sleep(1.2)
@@ -2312,10 +2522,19 @@ def build_parser():
     p = sp.add_parser("ls", help="list an SD directory (relative to sdmc:/)")
     p.add_argument("path", nargs="?", default="")
     p.add_argument("--force", action="store_true", help="allow Nintendo/, emummc/, backup/, config/nx-autodev/")
-    p = sp.add_parser("get", help="download an SD file")
+    p = sp.add_parser("get", help="download an SD file, or a whole folder (recursive) into LOCAL")
     p.add_argument("remote")
     p.add_argument("local")
     p.add_argument("--force", action="store_true", help="allow Nintendo/, emummc/, backup/, config/nx-autodev/")
+    p = sp.add_parser("tail", help="last lines of an SD text file; --follow streams new text as it is written")
+    p.add_argument("remote")
+    p.add_argument("--lines", "-n", type=int, default=20)
+    p.add_argument("--bytes", type=int, default=64 << 10, help="how much of the file end to read for --lines (default 64 KiB)")
+    p.add_argument("--follow", "-f", action="store_true")
+    p.add_argument("--interval", type=float, default=0.5, help="poll interval with --follow (s)")
+    p.add_argument("--duration", type=float, default=0, help="stop following after S seconds (0 = until Ctrl+C)")
+    p.add_argument("--out", help="also append the text to this local file")
+    p.add_argument("--force", action="store_true")
     p = sp.add_parser("put", help="upload a file to the SD card (atomic rename)")
     p.add_argument("local")
     p.add_argument("remote", help="destination path; ending in / keeps the file name")
@@ -2389,6 +2608,16 @@ def build_parser():
     p.add_argument("--every", type=float, default=1.0)
     p.add_argument("--duration", type=float, default=10.0)
     p.add_argument("--out", help="CSV file (default: <state>/perf/...)")
+    p = sp.add_parser("settings", help="show unattended-use settings; --auto-sleep never disables Auto-Sleep (ask the user first)")
+    p.add_argument("--auto-sleep", help="handheld Auto-Sleep: " + " | ".join(HANDHELD_PLANS) + " (or a raw value 0-7)")
+    p.add_argument("--docked-sleep", help="docked (TV) Auto-Sleep: " + " | ".join(CONSOLE_PLANS) + " (or a raw value 0-7)")
+    p = sp.add_parser("clip", help="record the screen into an MP4 (ffmpeg) + JPEG frames, ~15-20 fps over Wi-Fi")
+    p.add_argument("output", help="out.mp4")
+    p.add_argument("--seconds", type=float, default=10.0)
+    p.add_argument("--fps", type=float, default=0, help="cap the capture rate (0 = as fast as the link allows)")
+    p.add_argument("--frames", help="folder for the JPEG frames (kept); default: <output>_frames, deleted after encoding")
+    p.add_argument("--keep-frames", action="store_true")
+    p.add_argument("--frames-only", action="store_true", help="no ffmpeg, keep the frames")
     p = sp.add_parser("doctor", help="check everything that breaks unattended use (console settings, reboot setup, firewall)")
     p.add_argument("--no-net", action="store_true", help="skip the console -> PC connection test")
     p.add_argument("--launch-warn", type=int, default=60)
@@ -2422,10 +2651,10 @@ def build_parser():
 COMMANDS = {
     "info": cmd_info, "sysinfo": cmd_sysinfo, "shot": cmd_shot, "grid": cmd_grid, "pixel": cmd_pixel, "screen": cmd_screen,
     "hash": cmd_hash, "wait": cmd_wait, "press": cmd_press, "stick": cmd_stick, "touch": cmd_touch, "ls": cmd_ls,
-    "get": cmd_get, "put": cmd_put, "sync": cmd_sync, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
+    "get": cmd_get, "tail": cmd_tail, "put": cmd_put, "sync": cmd_sync, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
     "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "setup": cmd_setup, "install-sysmodule": cmd_install,
     "bench": cmd_bench, "mux": cmd_mux, "perf": cmd_perf, "doctor": cmd_doctor, "wake": cmd_wake, "symbolize": cmd_symbolize,
-    "macro": cmd_macro,
+    "macro": cmd_macro, "clip": cmd_clip, "settings": cmd_settings,
 }
 NO_CONSOLE = ("mux", "symbolize")
 
@@ -2437,7 +2666,7 @@ def _fan_paths(args) -> dict:
     file_ = lambda v: (lambda n: str(Path(v).with_name(f"{Path(v).stem}.{n}{Path(v).suffix}")))
     rules = {"run": [("out", "dir")], "crashes": [("fetch", "dir")], "reboot": [("frames", "dir")],
              "install-sysmodule": [("frames", "dir")], "shot": [("output", "file")], "grid": [("output", "file")],
-             "screen": [("output", "file")], "perf": [("out", "file")], "get": [("local", "getlocal")]}
+             "screen": [("output", "file")], "perf": [("out", "file")], "tail": [("out", "file")], "clip": [("output", "file"), ("frames", "dir")], "get": [("local", "getlocal")]}
     if args.cmd == "macro" and args.action == "record":
         rules["macro"] = [("file", "file")]
     out = {}

@@ -1,16 +1,16 @@
 # Roadmap
 
 ## Next
-- `launchTitle <tid>` / `launchHbmenu` from the sysmodule to replace the R+A title-override sequence.
-- MCP server wrapper around swkit (`switch_screen`, `switch_press`, ... as agent tools).
 - Classifier rules for the `error` class measured on Basic Black and on an Erista (measured on a Mariko, Basic White so far; the applet is black in both themes).
 - Macro recording verified with a human on a physical controller (the virtual-controller path is verified).
 
 ## Done
+- 0.6.0: watchdog, folder `get`, `tail -f`, `clip` (MP4), `settings` (Auto-Sleep), MCP server, faster Screen Lock unlock.
 - 0.5.2: `rm` deletes empty folders.
 - 0.5.1: review cleanup, stock support dropped, streamed downloads of any size, uploads up to 1 TiB, spaces in paths, sync manifest, 2.4 ms commands.
 - 0.5.0: `doctor`, crash capture + symbolization in `run`, telemetry (`perf`, `run --perf-every`, overhead measured within noise), `wake`, launch counter + `run --reboot-after`, input macros (play / record), `--console a,b` fan-out.
 - 0.4.6: Screen Lock (`lock3`) unlock with ZR ×3, both themes; `picker` and `lock3` rules from real frames.
 - 0.4.x: reboot planner and guards, multi-console stdio mux, on-console `launchTile`.
 - 0.3.0: latency, on-console screen grid, binary screenshots, sysinfo, SD files, swkit CLI, verified auto-unlock (see CHANGELOG).
+- Finding: a sysmodule cannot start applications on HOS 10+ (`ns:dev` launch removed, `pgl` bypasses `am`); launching stays on-console via title override.
 - Finding: the capture service's raw stream is refused on retail units (rc 0x668ce), so screenshots stay JPEG.
