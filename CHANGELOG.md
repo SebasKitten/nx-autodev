@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1 (2026-12-02)
+Sysmodule `exefs.nsp` SHA-256 `5FC88211CD81D916FD05B2957BAD3CC9AA9DB3843C12C0D0C48C0643C621589F`.
+
+- Faster launch: `launchTile` checks for the profile picker every ~100 ms (was 500 ms) and presses A at once (was +300 ms), re-checking 150 ms later; R is released 300 ms after the process exists (floor 1 s, was 2 s). OLED: process start 3.17 → 2.49 s, hbmenu on screen 5.0 → 4.3 s (3 runs each). `swkit run` polls for hbmenu every 0.1 s. An A press can never reach hbmenu: the picker loop ends when the process exists, before hbmenu is drawn.
+- Faster boot unlock: after a remote reboot HOS shows the lock screen for ~1 s and then turns the display off by itself (measured with no input at all on the OLED, Screen Lock on); it takes 1-2 HOME presses to come back. The unlock now presses HOME every 2.5 s while the screen is dark (was 8 s) and checks every 1 s (was 2 s). OLED: HOME reached 20.7 → 12.2 s after the system menu starts; Erista (no Screen Lock): 18.5 → 2.4 s.
+- `resStat` / `swkit resources`: kernel resource use of the System group (shared by am, qlaunch and every sysmodule: sessions, events, threads, transfer memories, memory) and of the applet pool. `doctor` warns when free headroom runs low (memory is left out: the System pool is always ~99 % committed). OLED, 6 launch / close cycles: sessions +17 after the first 3, flat after that; no per-launch growth visible at this level (a leak inside am's own handle table would not show here).
+- swkit requires the sysmodule at 0.6.1.
+
 ## 0.6.0 (2026-12-02)
 Sysmodule `exefs.nsp` SHA-256 `34313199CA62DF3E2C59A0C81FFFAD55630A07893BA8933497FA8D79403E0E52`.
 

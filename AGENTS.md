@@ -84,7 +84,7 @@ Timing: a command takes ~10 ms, `screen` ~60 ms, `shot` ~65 ms. Poll no faster t
    - From hbmenu, or from HOME with the launch tile selected: it starts hbmenu on the console (title override), opens NetLoader (verified) and uploads with `nxlink -s`. Anything else gives exit 5, no blind navigation; `--close` closes a running title first.
    - It writes `stdio.log` and timed screenshots to the run folder. It ends when the app closes its stdio connection or at `--timeout` (`--timeout-ok` for long runs).
    - `--perf-every 1`: CPU / GPU / memory clocks, SoC / PCB temperature, battery current and voltage into `perf.csv`, with min/avg/max in the result. Overhead was measured within run-to-run noise.
-   - `--reboot-after 60`: reboots first once the console has 60+ application launches since boot. R+A launches start failing after ~80-180 per boot on HOS 22.x.
+   - `--reboot-after 60`: reboots first once the console has 60+ application launches since boot. R+A launches start failing after ~80-180 per boot on HOS 22.x. `swkit resources` shows the system's kernel resources (sessions, events, threads); compare it before and after a batch of launches, and `doctor` warns when one runs low.
    - **Crash:** a new Atmosphère crash report is downloaded and symbolized (with the `.elf` next to the `.nro`, or `--elf`), and the crash dialog is closed. The run then exits 1 with `crash.backtrace`, like `"PC: my_func (source/main.c:35) +0x22c"`. Report the backtrace and don't rerun the same build hoping it passes.
 3. Drive the app with `screen`, `press`, `stick`, `touch`, `wait`, or a macro (section 7).
 4. The app exits itself, or `swkit close`.

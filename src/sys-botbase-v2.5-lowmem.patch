@@ -12,10 +12,10 @@ index 8f907d9..3dc6661 100644
  
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..cd385e2
+index 0000000..74fdb32
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,921 @@
+@@ -0,0 +1,947 @@
 +// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
@@ -53,6 +53,7 @@ index 0000000..cd385e2
 +//   perfStat                     -> "PERF cpu_hz= gpu_hz= emc_hz= soc_mc= pcb_mc= battery= charger= batt_ma= batt_avg_ma= batt_mv=
 +//                                   fuel_gauge=0|1 perf= launches= title= uptime= us=" (batt_ma < 0 = discharging)
 +//   sysCheck                     -> "CHECK sleep_handheld= sleep_console= screen_lock= theme= sd_free= sd_total= launches= uptime="
++// 0.6.1: resStat -> "RES sys_<mem|threads|events|tmem|sessions>=cur/limit applet_...=cur launches=n"
 +// 0.6.0:
 +//   setSleep <h> <c>             -> "OK sleep_handheld=old->new sleep_console=old->new" (plans 0-5, 5 = Never, -1 = keep)
 +//   fileGet off= / max=, sysinfo watchdog=<n> (commands unblocked by the watchdog)
@@ -434,7 +435,7 @@ index 0000000..cd385e2
 +static void ax_unlock_step(void) {
 +    if (!ax_un.active) return;
 +    u64 now = ax_ms(ax_un.t0);
-+    if (ax_un.step && now - ax_un.step < (ax_un.stage ? 2000 : 500)) return;
++    if (ax_un.step && now - ax_un.step < (ax_un.stage ? 1000 : 500)) return;   // 0.6.1: 1 s steps after qlaunch (was 2 s)
 +    ax_un.step = now ? now : 1;
 +    if (!ax_un.stage) {
 +        u64 qpid = 0;
@@ -449,7 +450,9 @@ index 0000000..cd385e2
 +    if (cls != ax_un.last) { ax_unlock_log("unlock_once: t=%llu ms class %s (jpeg %llu B)", (unsigned long long)now, ax_cls_name[cls], (unsigned long long)ax_jpeg); ax_un.last = cls; }
 +    if (cls == AXS_HOME) { ax_unlock_end("HOME reached"); return; }
 +    if (cls == AXS_BLACK) {
-+        if (!ax_un.wake || now - ax_un.wake >= 8000) { click((HidNpadButton)HiddbgNpadButton_Home); ax_un.wake = now; ax_unlock_log("unlock_once: HOME click (wake) at %llu ms", (unsigned long long)now); }
++        // 0.6.1: after a remote reboot HOS shows the lock screen for ~1 s and then turns the display off by itself (measured
++        // on the OLED with no input at all); it takes 1-2 HOME presses to come back. HOME every 2.5 s while black (was 8 s).
++        if (!ax_un.wake || now - ax_un.wake >= 2500) { click((HidNpadButton)HiddbgNpadButton_Home); ax_un.wake = now; ax_unlock_log("unlock_once: HOME click (wake) at %llu ms", (unsigned long long)now); }
 +        return;
 +    }
 +    if (cls == AXS_START) {
@@ -605,6 +608,23 @@ index 0000000..cd385e2
 +               hs, cs, lock, theme, (long long)fr, (long long)tot, ax_launches, (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()));
 +        return 1;
 +    }
++    if (!strcmp(c, "resStat")) {   // 0.6.1: kernel resource use of the System group (shared by am, qlaunch and every sysmodule)
++        // and the applet pool: a leak per launch (sessions / events / threads) shows up here before am fails
++        static const char* const nm[5] = { "mem", "threads", "events", "tmem", "sessions" };
++        u64 h = 0; s64 cur[5], lim[5]; for (int r = 0; r < 5; r++) cur[r] = lim[r] = -1;
++        if (R_SUCCEEDED(svcGetInfo(&h, InfoType_ResourceLimit, INVALID_HANDLE, 0)) && h) {
++            for (int r = 0; r < 5; r++) { svcGetResourceLimitCurrentValue(&cur[r], (Handle)h, (LimitableResource)r); svcGetResourceLimitLimitValue(&lim[r], (Handle)h, (LimitableResource)r); }
++            svcCloseHandle((Handle)h);
++        }
++        printf("RES");
++        for (int r = 0; r < 5; r++) printf(" sys_%s=%lld/%lld", nm[r], (long long)cur[r], (long long)lim[r]);
++        PmResourceLimitValues ap; memset(&ap, 0, sizeof ap);
++        if (R_SUCCEEDED(pminfoGetAppletCurrentResourceLimitValues(&ap)))
++            printf(" applet_mem=%llu applet_threads=%u applet_events=%u applet_tmem=%u applet_sessions=%u",
++                   (unsigned long long)ap.physical_memory, ap.thread_count, ap.event_count, ap.transfer_memory_count, ap.session_count);
++        printf(" launches=%u\n", ax_launches);
++        return 1;
++    }
 +    if (!strcmp(c, "setSleep")) {   // 0.6.0: setSleep <handheld 0-5|-1> <console 0-5|-1>: Auto-Sleep plans (5 = Never, -1 = keep)
 +        if (argc < 3) { printf("ERR usage: setSleep <handheld 0-5|-1> <console 0-5|-1>\n"); return 1; }
 +        int h = atoi(argv[1]), k = atoi(argv[2]);
@@ -690,23 +710,29 @@ index 0000000..cd385e2
 +        if (holdR) press(HidNpadButton_R);   // Atmosphere title override: R held while the program loads -> hbmenu, application mode
 +        click(HidNpadButton_A);
 +        u64 t0 = armGetSystemTick(), started = 0; pid = 0;
-+        int picks = 0; u64 deadline = 8000, lastgrab = 0;
++        int picks = 0; u64 deadline = 8000, picker_ms = 0;
 +        while (ax_ms(t0) < deadline) {
 +            if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&pid)) && pid) { started = ax_ms(t0); break; }
-+            if (picks < 2 && ax_ms(t0) - lastgrab >= 500) {   // the profile picker comes before the process: A there, R still held
-+                lastgrab = ax_ms(t0); int tl;
-+                if (!ax_grab() && ax_classify(&tl) == AXS_PICKER) { svcSleepThread(300000000ull); click(HidNpadButton_A); picks++; deadline = ax_ms(t0) + 8000; }
++            // 0.6.1: the profile picker comes before the process: checked every ~100 ms (was 500 ms), A at once (was +300 ms),
++            // re-checked 150 ms later and A again only if the picker is still there. No A can reach hbmenu: it appears only
++            // after the process exists, and the loop ends then.
++            int tl;
++            if (picks < 3 && !ax_grab() && ax_classify(&tl) == AXS_PICKER) {
++                if (!picker_ms) picker_ms = ax_ms(t0);
++                click(HidNpadButton_A); picks++; deadline = ax_ms(t0) + 8000;
++                svcSleepThread(150000000ull);
++                continue;
 +            }
-+            svcSleepThread(100000000ull);
++            svcSleepThread(50000000ull);
 +        }
 +        if (holdR) {   // keep R until the process exists (+300 ms), at least 2 s like swkit's R+A
-+            u64 until = started ? started + 300 : 0; if (until < 2000) until = 2000;
++            u64 until = started ? started + 300 : 0; if (until < 1000) until = 1000;   // 0.6.1: floor 1 s (was 2 s); R matters when the process is created
 +            while (ax_ms(t0) < until) svcSleepThread(50000000ull);
 +            release(HidNpadButton_R);
 +        }
 +        if (!pid) { printf("ERR no application started (picker presses %d; check the screen)\n", picks); return 1; }
 +        u64 tid = 0; pminfoGetProgramId(&tid, pid);
-+        printf("OK pid=%llu title=%016llx ms=%llu override=%d picker=%d\n", (unsigned long long)pid, (unsigned long long)tid, (unsigned long long)started, holdR, picks);
++        printf("OK pid=%llu title=%016llx ms=%llu override=%d picker=%d picker_ms=%llu\n", (unsigned long long)pid, (unsigned long long)tid, (unsigned long long)started, holdR, picks, (unsigned long long)picker_ms);
 +        return 1;
 +    }
 +    if (!strcmp(c, "pixelPeekBin")) {
@@ -1133,7 +1159,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..73f5a3b 100644
+index 92e6283..ab495cb 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -1160,7 +1186,7 @@ index 92e6283..73f5a3b 100644
 +#define HEAP_SIZE 0x00200000
 +#define THREAD_SIZE 0x8000   /* nx-autodev: was 0x1A000 x4 (425 KB of the 2 MiB heap) for the freeze / touch / key / click threads; the key / click threads are now created on first use, the freeze thread only with allow_memory */
  #define VERSION_S "2.5"
-+#define AX_KIT_VERSION "0.6.0"   // reported by rebootCaps (kit=)
++#define AX_KIT_VERSION "0.6.1"   // reported by rebootCaps (kit=)
 +static char* g_cap_buf; static const u64 CAP_SIZE = 0x7D000;   // nx-autodev: the debug capture needs the stock 0x7D000 buffer (smaller sizes are refused with rc 0x668ce); reserved ONCE at start, before the heap fragments, never freed
  
  typedef enum {

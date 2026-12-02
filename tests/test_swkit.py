@@ -762,6 +762,17 @@ class DevAidsTest(KitBase):
         finally:
             mock_botbase.State.sleep_handheld = 5
 
+    def test_resources(self):
+        rc, r = self.sw("resources")
+        self.assertEqual((rc, r["system"]["sessions"]["cur"], r["warnings"]), (0, 500, []), r)
+        mock_botbase.State.sessions = 1170
+        try:
+            rc, r = self.sw("doctor", "--no-net")
+            by = {c["check"]: c for c in r["checks"]}
+            self.assertEqual(by["kernel resources"]["status"], "warn", by["kernel resources"])
+        finally:
+            mock_botbase.State.sessions = 500
+
     def test_fan_out(self):
         cj = os.path.join(self.tmp, "consoles_fan.json")
         json.dump({"a": {"host": "127.0.0.1", "port": self.port}, "b": {"host": "127.0.0.1", "port": self.port}}, open(cj, "w"))
@@ -852,15 +863,15 @@ class McpTest(KitBase):
 
 class OldKitTest(KitBase):
     def tearDown(self):
-        mock_botbase.State.kit = "0.6.0"
+        mock_botbase.State.kit = "0.6.1"
         swkit._KIT.clear()
 
     def test_old_sysmodule_refused(self):
-        mock_botbase.State.kit = "0.5.2"
+        mock_botbase.State.kit = "0.6.0"
         swkit._KIT.clear()
         rc, r = self.sw("sysinfo")
         self.assertEqual(rc, swkit.EXIT_REFUSED, r)
-        self.assertIn("0.6.0", r["error"])
+        self.assertIn("0.6.1", r["error"])
         rc, r = self.sw("info")   # info still answers and says it is unsupported
         self.assertEqual((rc, r["supported"]), (0, False), r)
 
