@@ -29,14 +29,14 @@ It is built for automation: every command returns one machine-readable result. Y
 | | stock sys-botbase 2.5 | nx-autodev |
 |---|:---:|:---:|
 | Buttons, sticks, touch | ✓ | ✓ |
-| Screenshot | ✓ (hex JPEG, ~150 ms) | ✓ (binary JPEG, ~35 ms) |
+| Screenshot | ✓ (hex JPEG, ~150 ms) | ✓ (binary JPEG, ~45 ms over Wi-Fi) |
 | Command round trip | ~100 ms | ~2.5 ms |
 | Stable on HOS 22.x next to other sysmodules | ✗ (crashed `am` at boot) | ✓ (2 MiB heap) |
 | Knows what is on screen (HOME + selected tile, hbmenu, dialogs, crash dialog, lock screens, profile picker; both themes) | ✗ | ✓ |
 | Screen recordings (MP4) | ✗ | ✓ ~30 fps, ~2 % frame-time cost (~1 % at 10 fps), optional telemetry track |
 | Last seconds of screen saved when your app crashes (opt-in) | ✗ | ✓ ~0.6 % frame-time cost at 5 fps, only when enabled |
 | Visual diff against a reference screenshot | ✗ | ✓ |
-| SD files: list / download / upload / sync / delete, any size, SHA-256 checked | ✗ | ✓ (1.3 GB: up 14 MB/s, down 23 MB/s) |
+| SD files: list / download / upload / sync / delete, any size | ✗ | ✓ (1.3 GB: up 14 MB/s, down 23 MB/s; `sync` compares SHA-256 on the console) |
 | Follow an app's log file on the SD card | ✗ | ✓ `tail -f` |
 | Start your NRO and capture its output | ✗ | ✓ (HOME → hbmenu → nxlink, verified on the console) |
 | Crash reports fetched + symbolized (function, file:line) | ✗ | ✓ |
@@ -47,7 +47,7 @@ It is built for automation: every command returns one machine-readable result. Y
 | Several consoles at once, per-session leases | ✗ | ✓ |
 | Agent tools (MCP server) | ✗ | ✓ |
 | Access token, write-protected system folders, memory poke off by default | ✗ | ✓ |
-| Watchdog: a stuck command cannot freeze the service | ✗ | ✓ |
+| Watchdog: a command stuck on a socket or SD transfer is cut off after 45 s | ✗ | ✓ |
 
 Using an AI agent? Point it at [AGENTS.md](AGENTS.md) (also in the release zip): setup, safety rules, the dev loop and recovery in one file.
 
@@ -191,7 +191,7 @@ Environment: `SWITCH_HOST`, `SWITCH_PORT`, `SWITCH_CONSOLE`, `SWITCH_CONSOLES`, 
 
 Uploads to several consoles run in parallel (one TCP connection each, nothing shared on the PC); the Wi-Fi airtime is shared. Measured with a PC on 1 Gbit Ethernet, 64 MB random file: OLED alone 14.5 MB/s, Erista alone 9.4 MB/s, both at once 8.0 + 8.3 MB/s (16.3 MB/s combined).
 
-Measured over Wi-Fi (0.5.1, OLED / Erista): command 2.4–2.7 ms, 10 pipelined commands 3–5 ms, screenshot ~44 ms, screen grid ~45 ms, reboot to HOME 33–38 s, `launch` to hbmenu ~3.2 s. OLED, 1.3 GB file: upload 14.3 MB/s, download 23.4 MB/s (SHA-256 checked). Erista: SD upload 6.7–9.5 MB/s, unchanged 22 MB `sync` 1.2 s.
+Measured over Wi-Fi (OLED / Erista): command 2.4–2.7 ms, 10 pipelined commands 3–5 ms, screenshot ~44 ms, screen grid ~45 ms, reboot to HOME 33–38 s. 0.6.1, OLED: `launch` → app process 2.5 s, hbmenu on screen 4.3 s. OLED, 1.3 GB file: upload 14.3 MB/s, download 23.4 MB/s (`get` reports the SHA-256 of what it received; `put` checks the byte count, `sync` the console-side SHA-256). Erista: SD upload 6.7–9.5 MB/s, unchanged 22 MB `sync` 1.2 s.
 
 ### Remote reboot
 - `entry 0` = plain reboot: hekate boots its autoboot entry (or Atmosphère boots directly from a non-hekate reboot payload). This is the default; `swkit setup` tells you whether it is safe on this console.
@@ -202,7 +202,7 @@ Measured over Wi-Fi (0.5.1, OLED / Erista): command 2.4–2.7 ms, 10 pipelined c
   - **Chain** (Erista): refused when `reboot_payload.bin` is missing, when `power_menu_reboot_function` is not `payload`, or when the payload is hekate without an autoboot entry. `--chain-ok` for consoles booted by a modchip.
   - **Kip** (opt-in): with `kipmatch` set, the target entry must load a kip whose path contains it.
 - Confirmed only when the command's connection dies **and** the uptime afterwards is lower than the time since the command.
-- **Auto-unlock** (no PC presses needed): the sysmodule writes `config/nx-autodev/unlock_once` before rebooting. After boot it classifies the screen from its layout every 2 s (same rules for Basic White and Basic Black): black → HOME click to wake; Start screen → **ZR**, Screen Lock screen → **ZR ×3** (any button unlocks; ZR does nothing on HOME or in dialogs, so a misread frame cannot launch a tile or confirm a prompt); HOME → done. It stops on HOME, when an application starts, or after 200 s, and logs to `unlock_once.log`. Typically 12–16 s after the system menu starts.
+- **Auto-unlock** (no PC presses needed): the sysmodule writes `config/nx-autodev/unlock_once` before rebooting. After boot it classifies the screen from its layout every 1 s (same rules for Basic White and Basic Black): black → HOME every 2.5 s to wake (HOS turns the display off ~1 s after showing the lock screen); Start screen → **ZR**, Screen Lock screen → **ZR ×3** (any button unlocks; ZR does nothing on HOME or in dialogs, so a misread frame cannot launch a tile or confirm a prompt); HOME → done. It stops on HOME, when an application starts, or after 200 s, and logs to `unlock_once.log`. Measured (0.6.1): OLED with Screen Lock 12 s, Erista without 2.4 s after the system menu starts.
 - `swkit reboot` then waits for HOME with the launch tile (ZR on Start frames, R+A on the profile picker, HOME on a dark screen), keeps the frames, and writes an ALERT file if it does not get there.
 
 ### Protocol (TCP 6000)
@@ -218,7 +218,7 @@ launchTile N [R|none]      -> "OK pid=.. title=.. ms=.. override=0|1 picker=n" |
 sysinfo                    -> "SYSINFO fw=.. ams=.. hw=.. uptime=.. battery=.. charger=.. perf=.. temp_mc=.. heap_free=.. heap_used=.. title=.. launches=.."
 perfStat                   -> "PERF cpu_hz= gpu_hz= emc_hz= soc_mc= pcb_mc= battery= charger= batt_ma= batt_avg_ma= batt_mv= fuel_gauge= perf= launches= title= uptime= us="
 sysCheck                   -> "CHECK sleep_handheld= sleep_console= screen_lock= theme= sd_free= sd_total= launches= uptime="
-setSleep H C               -> "OK sleep_handheld=old->new sleep_console=old->new" (plans 0-5, 5 = Never, -1 keep)
+setSleep H C               -> "OK sleep_handheld=old->new sleep_console=old->new" (plans 0-5, 5 = Never; raw 6-7 accepted; -1 keep)
 resStat                    -> "RES sys_<mem|threads|events|tmem|sessions>=cur/limit applet_<...>=cur launches=n"
 netTest IP PORT [WORD]     -> console connects to IP:PORT, sends "nx-autodev netTest WORD" -> "OK connected ms= sent=" | "ERR connect errno="
 inputState                 -> "INPUT buttons=0x.. seen=0x.. lx= ly= rx= ry=" (seen = buttons since the previous inputState)
@@ -234,7 +234,7 @@ rebootCaps                 -> "rebootTo 1 ... uptime=<s> kit=<version> auth=0|1 
 rebootTo E L [dry] [nounlock] [nandany] [chainok] [kipmatch=S] [hw=erista|mariko] [payload]
 auth TOKEN                 -> "OK" | "OK no token" | "ERR auth (connection closed)"
 ```
-Input commands have no acknowledgement: verify with a screen read. Upstream `getTitleID` attaches a debugger to the running app; `swkit` reads the title from `sysinfo`. Socket limits (HOS 22.5, `sb_efficiency = 1`): a pool of ~6 sockets; a socket the sysmodule dropped stays allocated until the client closes it, so close on EOF.
+Input commands have no acknowledgement: verify with a screen read. Upstream `getTitleID` attaches a debugger to the running app; `swkit` reads the title from `sysinfo`. Socket limits (HOS 22.5, `sb_efficiency = 1`): 4 client sockets (3 clients + one kept free for accept); a socket the sysmodule dropped stays allocated until the client closes it, so close on EOF.
 
 ### Security
 Without a token the service is open to the LAN. Files in `sdmc:/config/nx-autodev/`:
@@ -252,8 +252,8 @@ Without a token the service is open to the LAN. Files in `sdmc:/config/nx-autode
 | Screen commands (`screenGrid`, `screenClass`, ...) | The console recognises HOME / Start / dialogs / picker itself, in both themes. |
 | `sysinfo`, file commands, `bootInfo`, `rebootTo`, auto-unlock, `launchTile` | Files, health, reboot back to HOME and app launch without touching the console. |
 | `perfStat`, `sysCheck`, `netTest`, `inputState`, launch counter | Telemetry without capture, a settings check, a console → PC firewall test, macro recording, and "reboot before R+A launches start failing". |
-| Token, memory commands off by default, protected paths, 3-client cap, release held buttons on disconnect | Safe to leave running on a shared network and with crashing scripts. |
-| Bulk data sent in 32 KB poll-gated pieces; watchdog thread (45 s without progress → the client socket is shut down) | A single large `send()` could block forever inside the console's socket service and freeze the sysmodule. |
+| Token, memory commands off by default, protected paths, 3-client cap, release held buttons on disconnect | Keeps casual LAN clients and crashing scripts from doing damage. The token is plain text and the protected-path list guards against mistakes, not attackers (`force` is a plain argument). |
+| Bulk data sent in 32 KB poll-gated pieces; watchdog thread (45 s without progress → the client socket is shut down) | A single large `send()` could block forever inside the console's socket service and freeze the sysmodule. The watchdog covers socket and SD transfers inside a command, not every wait. |
 | `setSleep`, `fileGet off= max=` | Auto-Sleep switch for unattended use; reading the end of a growing log. |
 
 ### Licence and attribution
