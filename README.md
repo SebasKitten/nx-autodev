@@ -33,7 +33,9 @@ It is built for automation: every command returns one machine-readable result. Y
 | Command round trip | ~100 ms | ~2.5 ms |
 | Stable on HOS 22.x next to other sysmodules | ✗ (crashed `am` at boot) | ✓ (2 MiB heap) |
 | Knows what is on screen (HOME + selected tile, hbmenu, dialogs, crash dialog, lock screens, profile picker; both themes) | ✗ | ✓ |
-| Screen recordings (MP4) | ✗ | ✓ ~30 fps, ~2 % frame-time cost (~1 % at 10 fps) |
+| Screen recordings (MP4) | ✗ | ✓ ~30 fps, ~2 % frame-time cost (~1 % at 10 fps), optional telemetry track |
+| Last seconds of screen saved when your app crashes (opt-in) | ✗ | ✓ ~0.6 % frame-time cost at 5 fps, only when enabled |
+| Visual diff against a reference screenshot | ✗ | ✓ |
 | SD files: list / download / upload / sync / delete, any size, SHA-256 checked | ✗ | ✓ (1.3 GB: up 14 MB/s, down 23 MB/s) |
 | Follow an app's log file on the SD card | ✗ | ✓ `tail -f` |
 | Start your NRO and capture its output | ✗ | ✓ (HOME → hbmenu → nxlink, verified on the console) |
@@ -125,6 +127,8 @@ swkit run app.nro [args] --shot-every 10     launch -> hbmenu -> NetLoader -> nx
           [--elf F] [--no-crash]             after the run: new Atmosphère crash report -> fetched, symbolized
                                              (.elf next to the .nro by default), crash dialog closed, exit 1
           [--reboot-after N]                 reboot first when the console has N+ application launches since boot
+          [--clip-on-crash | --clip-always]  opt-in: last --clip-seconds (10) at --clip-fps (5) kept in memory,
+                                             crash_clip.mp4 saved when the app crashes (clip.mp4 after every run)
 swkit perf [--every S] [--duration S] [--out F.csv]   clocks, SoC / PCB temperature, battery current / voltage
 swkit symbolize REPORT --elf F [--module M]  an Atmosphère crash report -> function + file:line per frame (addr2line)
 swkit macro play FILE [--speed X] [--dry] | macro record FILE [--duration S] [--hz N]
@@ -135,6 +139,9 @@ swkit ls DIR | get REMOTE LOCAL | put LOCAL REMOTE | rm REMOTE  [--force for pro
                                              folder (never recursive, no wildcards)
 swkit tail REMOTE [-n N] [-f [--interval S] [--duration S] [--out F]]   an SD log file; -f follows it as it grows
 swkit clip out.mp4 [--seconds S] [--fps F] [--keep-frames | --frames-only]   screen recording (ffmpeg: $FFMPEG or PATH)
+          [--perf S]                         telemetry every S s: out.perf.csv + .srt, muxed as a subtitle track
+swkit diff REF.png [--mask X0,Y0,X1,Y1]... [--threshold N] [--max-changed P] [--heatmap F] [--save F] [--fail]
+                                             live screen vs a `grid` PNG: changed %, mean difference, dHash distance
 swkit settings [--auto-sleep never|1m..30m] [--docked-sleep never|1h..12h]   show / change Auto-Sleep (old value returned)
 swkit resources                              kernel resources in use: System group (am, qlaunch, sysmodules) + applet pool
 swkit sync LOCAL_DIR SD_DIR [--dry] [--size-only] [--verify] [--delete]
@@ -157,6 +164,19 @@ global: --console NAME[,NAME...] | --host IP [--port P] | --token T
 | 10 Hz stress (2 runs) | 8190 / 8180 | 9196 – 9499 |
 
 The differences are within run-to-run noise (±0.4 %). A sample takes ~6 ms of the sysmodule's time on core 3 (where it is pinned; applications get cores 0-2), i.e. 0.6 % of core 3 at 1 Hz.
+
+**Recording cost.** Every screen capture is a capture call in the sysmodule (core 3) plus a JPEG encode, and the running app loses a little memory bandwidth. Measured on the OLED with `tools/nxbench` (20 s per arm, mean frame ~8.15 ms):
+
+| Arm | Mean frame (µs) | Cost |
+|---|---|---|
+| no capture (3 runs) | 8138 / 8163 / 8124 | |
+| `run --clip-on-crash` ring, 5 fps (3 runs) | 8176 / 8201 / 8205 | +0.6 % |
+| `clip --fps 10` | 8242 | +0.9 % |
+| `clip`, full rate (~30 fps) | 8350 | +2.2 % |
+
+`--clip-on-crash` is therefore off by default. The ring lives in PC memory (10 s at 5 fps ≈ 50 JPEGs); nothing is written unless the app crashes (or `--clip-always`).
+
+**Visual diff.** `swkit grid ref.png` saves the 160x90 screen grid; `swkit diff ref.png` later compares the live grid with it (any 8-bit PNG works; it is resampled to 160x90). A pixel counts as changed when a channel differs by more than `--threshold` (24); `match` is `changed_pct <= --max-changed` (2 %). Animated parts of a screen (hbmenu's wave band and clock: ~2.7 % on an untouched hbmenu) need `--mask` or a higher limit.
 
 **Macros.** One step per line, `#` comments:
 ```

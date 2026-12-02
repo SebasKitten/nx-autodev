@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
@@ -345,6 +346,72 @@ class KitTest(KitBase):
         rc, r = self.sw("clip", out, "--seconds", "0.5", "--fps", "4", "--frames-only")
         self.assertLessEqual(r["frames"], 4, r)
 
+    def test_clip_perf_track(self):
+        out = os.path.join(self.tmp, "cp.mp4")
+        rc, r = self.sw("clip", out, "--seconds", "1", "--fps", "10", "--perf", "0.3", "--frames-only")
+        self.assertEqual(rc, 0, r)
+        self.assertGreaterEqual(r["perf"]["samples"], 2, r)
+        srt = open(r["perf"]["srt"], encoding="utf-8").read()
+        self.assertIn(" --> ", srt)
+        self.assertIn("CPU ", srt)
+        self.assertTrue(open(r["perf"]["csv"]).readline().startswith("t,"))
+
+    def test_diff(self):
+        ref = os.path.join(self.tmp, "ref.png")
+        rc, r = self.sw("grid", ref)
+        self.assertEqual(rc, 0, r)
+        rc, r = self.sw("diff", ref)
+        self.assertEqual((rc, r["match"], r["mean_diff"], r["changed_pct"]), (0, True, 0.0, 0.0), r)
+        rgb = bytearray(160 * 90 * 3)
+        for y in range(45):        # top half white
+            rgb[y * 480:(y + 1) * 480] = b"\xff" * 480
+        mock_botbase.State.grid = (160, 90, bytes(rgb))
+        try:
+            heat = os.path.join(self.tmp, "heat.png")
+            rc, r = self.sw("diff", ref, "--heatmap", heat, "--fail")
+            self.assertEqual(rc, swkit.EXIT_ERR, r)
+            self.assertEqual(r["changed_pct"], 50.0, r)
+            self.assertEqual(swkit.png_read(open(heat, "rb").read())[:2], (640, 360))
+            rc, r = self.sw("diff", ref, "--mask", "0,0,1280,360")   # mask the changed half
+            self.assertEqual((rc, r["match"], r["compared_px"]), (0, True, 160 * 45), r)
+        finally:
+            mock_botbase.State.grid = None
+
+    def test_png_read_resample(self):
+        rgb = bytes((x * 3 + y) % 256 for y in range(9) for x in range(16 * 3))
+        w, h, back = swkit.png_read(swkit.png_bytes(16, 9, rgb, 2))
+        self.assertEqual((w, h), (32, 18))
+        self.assertEqual(swkit.resample(w, h, back, 16, 9), rgb)
+        # filter types 1-4 (what PIL / browsers write): encode one row per filter by hand
+        import zlib as z, struct as st
+        w, h, raw, prev = 4, 5, b"", bytes(12)
+        img = [bytes((x * 40 + y * 7 + c) % 256 for x in range(4) for c in range(3)) for y in range(5)]
+        for y, row in enumerate(img):
+            f = y % 5
+            enc = bytearray()
+            for i in range(12):
+                a = row[i - 3] if i >= 3 else 0
+                b, c = prev[i], prev[i - 3] if i >= 3 else 0
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                pred = [0, a, b, (a + b) // 2, a if pa <= pb and pa <= pc else b if pb <= pc else c][f]
+                enc.append((row[i] - pred) & 255)
+            raw += bytes([f]) + enc
+            prev = row
+        ch = lambda t, d: st.pack(">I", len(d)) + t + d + st.pack(">I", z.crc32(t + d) & 0xFFFFFFFF)
+        png = (b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", st.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+               + ch(b"IDAT", z.compress(raw)) + ch(b"IEND", b""))
+        self.assertEqual(swkit.png_read(png)[2], b"".join(img))
+
+    def test_clip_ring_save(self):
+        ring = swkit.ClipRing({"host": "127.0.0.1", "port": self.port}, 20, 0.5)
+        import time
+        time.sleep(1.0)
+        ring.stop()
+        self.assertEqual(len(ring.frames), 10)   # bounded: fps * seconds
+        r = ring.save(Path(self.tmp) / "ring", Path(self.tmp) / "ring.mp4")
+        self.assertEqual(r["frames"], 10)
+        self.assertTrue((Path(self.tmp) / "ring" / "frame_00009.jpg").exists())
+
     def test_rm_empty_folder(self):
         os.makedirs(os.path.join(self.tmp, "sd", "switch", "gone dir", "inner"), exist_ok=True)
         rc, r = self.sw("rm", "switch/gone dir")
@@ -601,8 +668,8 @@ class MuxTest(unittest.TestCase):
         swkit.ensure_hbmenu = lambda *a: {"screen": "hbmenu"}
         swkit.classify = lambda *a, **k: {"screen": "dialog", "tile": None}   # NetLoader dialog after Y
         try:
-            rc, r = run(["--host", "127.0.0.1", "--port", str(port), "run", nro, "--timeout", "20",
-                         "--out", os.path.join(self.tmp, "run1")], dict(self.env, NXLINK=fake))
+            rc, r = run(["--host", "127.0.0.1", "--port", str(port), "run", nro, "--timeout", "20", "--clip-always",
+                         "--clip-fps", "20", "--out", os.path.join(self.tmp, "run1")], dict(self.env, NXLINK=fake, FFMPEG="none"))
         finally:
             swkit.ensure_hbmenu, swkit.classify = saved
             srv.shutdown()
@@ -610,6 +677,8 @@ class MuxTest(unittest.TestCase):
         self.assertEqual(r["stdio"], "mux")
         self.assertTrue(r["stdio_connected"])
         self.assertEqual(r["log_tail"], ["app line 0", "app line 1", "app line 2"])
+        self.assertGreaterEqual(r["clip"]["frames"], 1, r)
+        self.assertNotIn("crash_clip", r)
         self.assertFalse(os.path.exists(os.path.join(self.env["SWITCH_KIT_STATE"], "nxmux", "127.0.0.1.target")))
 
     def test_run_stdio_none_still_uses_s(self):

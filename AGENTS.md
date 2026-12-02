@@ -92,7 +92,9 @@ Timing: a command takes ~10 ms, `screen` ~60 ms, `shot` ~65 ms. Poll no faster t
 Logs and recordings:
 - `swkit tail switch/myapp/log.txt -n 50` reads the end of a log your app writes to the SD card; `-f --duration 60` follows it as it grows (text on stdout, one JSON line at the end). Use it for apps that log to SD instead of `nxlinkStdio()`.
 - `swkit get switch/myapp/logs out/` downloads a whole folder.
-- `swkit clip out.mp4 --seconds 15` records the screen (~30 fps, ~2 % frame-time cost for the app; `--fps 10` ~1 %). Needs ffmpeg (`$FFMPEG` or PATH), else `--frames-only` keeps the JPEGs. Start it after `run` has launched the app, not during the launch.
+- `swkit clip out.mp4 --seconds 15` records the screen (~30 fps, ~2 % frame-time cost for the app; `--fps 10` ~1 %). Needs ffmpeg (`$FFMPEG` or PATH), else `--frames-only` keeps the JPEGs. Start it after `run` has launched the app, not during the launch. `--perf 1` adds telemetry: `<out>.perf.csv` plus a subtitle track in the MP4 (clocks, temperatures, battery current per second).
+- **Clip on crash (option, off by default):** `swkit run app.nro --clip-on-crash` keeps the last 10 s of screen at 5 fps in PC memory and writes `crash_clip.mp4` (+ frames) to the run folder only when the app crashes; `--clip-always` keeps it after every run. The ring costs the app ~0.6 % frame time at the default 5 fps, measured with `tools/nxbench`; `--clip-fps 2` costs less. Use it when hunting a crash; leave it off for performance measurements or when the user's app needs every cycle.
+- `swkit diff ref.png` compares the live screen with a reference saved earlier by `swkit grid ref.png` (160x90 grid): `match`, `changed_pct`, `mean_diff`, `dhash_distance`. `--mask x0,y0,x1,y1` ignores an area (clock, FPS counter; 1280x720 pixels), `--heatmap diff.png` shows what changed, `--fail` exits 1 on a mismatch. Animated areas (hbmenu's wave band, clocks, spinners) count as changes: mask them or raise `--max-changed`. Use it to check that a UI screen or a scene looks as before.
 
 MCP: `tools/swkit_mcp.py` exposes the same commands as tools (`switch_screen`, `switch_shot` returns an image, `switch_run`, ...). If your client has it configured, use those tools; the rules in this file apply the same way.
 
@@ -151,7 +153,7 @@ Health: `swkit sysinfo` (firmware, battery, temperature, heap, launches), `swkit
 
 1. `swkit doctor` (first session on a console) or `swkit info` → `swkit lease take --tag <run>`.
 2. `swkit screen`: get to HOME with the launch tile selected (`swkit close` if a title runs, `swkit wake` if dark).
-3. `swkit run app.nro --shot-every 10 [--perf-every 1]`.
-4. Observe / act / verify; read `crash.backtrace` if it crashed.
+3. `swkit run app.nro --shot-every 10 [--perf-every 1] [--clip-on-crash]` (the clip option only while chasing a crash).
+4. Observe / act / verify; read `crash.backtrace` (and watch `crash_clip.mp4`) if it crashed.
 5. Many launches or odd behaviour → `swkit reboot`.
 6. `swkit lease release`; report the run folder.
