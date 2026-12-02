@@ -27,7 +27,7 @@ import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 MIN_KIT = (0, 6, 1)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
@@ -784,6 +784,134 @@ def cmd_grid(cfg, args):
             p.write_bytes(rgb)
         out["file"] = str(p.resolve())
     return out
+
+
+def png_read(data: bytes):
+    """Minimal PNG decoder (8-bit gray / RGB / RGBA, not interlaced) -> (w, h, rgb bytes)."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise SwkitError("not a PNG", EXIT_USAGE)
+    pos, idat, w = 8, [], 0
+    while pos < len(data):
+        n, t = struct.unpack(">I4s", data[pos:pos + 8])
+        d = data[pos + 8:pos + 8 + n]
+        pos += 12 + n
+        if t == b"IHDR":
+            w, h, bd, ct, _, _, il = struct.unpack(">IIBBBBB", d)
+            if bd != 8 or ct not in (0, 2, 6) or il:
+                raise SwkitError("PNG must be 8-bit gray/RGB/RGBA, not interlaced", EXIT_USAGE)
+            bpp = {0: 1, 2: 3, 6: 4}[ct]
+        elif t == b"IDAT":
+            idat.append(d)
+        elif t == b"IEND":
+            break
+    if not w:
+        raise SwkitError("PNG without IHDR", EXIT_USAGE)
+    raw, stride = zlib.decompress(b"".join(idat)), w * bpp
+    prev, out = bytearray(stride), bytearray()
+    for y in range(h):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        prev = line
+        if bpp == 3:
+            out += line
+        elif bpp == 4:
+            out += b"".join(bytes(line[x * 4:x * 4 + 3]) for x in range(w))
+        else:
+            out += bytes(v for v in line for _ in range(3))
+    return w, h, bytes(out)
+
+
+def resample(w, h, rgb, tw, th):
+    """Box-average (or nearest when upscaling) an RGB image to tw x th."""
+    if (w, h) == (tw, th):
+        return rgb
+    out = bytearray()
+    for y in range(th):
+        y0, y1 = y * h // th, max(y * h // th + 1, (y + 1) * h // th)
+        for x in range(tw):
+            x0, x1 = x * w // tw, max(x * w // tw + 1, (x + 1) * w // tw)
+            acc, n = [0, 0, 0], (y1 - y0) * (x1 - x0)
+            for yy in range(y0, y1):
+                row = yy * w * 3
+                for xx in range(x0, x1):
+                    i = row + xx * 3
+                    acc[0] += rgb[i]
+                    acc[1] += rgb[i + 1]
+                    acc[2] += rgb[i + 2]
+            out += bytes(v // n for v in acc)
+    return bytes(out)
+
+
+def image_diff(w, h, ref, cur, threshold=24, masks=()):
+    """Compare two w x h RGB images. masks: (x0, y0, x1, y1) in 1280x720 screen pixels, ignored.
+    Returns metrics + a per-pixel change map (0..255)."""
+    sx, sy = 1280 / w, 720 / h
+    skip = set()
+    for x0, y0, x1, y1 in masks:
+        for y in range(int(y0 // sy), min(h, int(-(-y1 // sy)))):
+            for x in range(int(x0 // sx), min(w, int(-(-x1 // sx)))):
+                skip.add(y * w + x)
+    tot = changed = n = 0
+    heat = bytearray(w * h)
+    for i in range(w * h):
+        if i in skip:
+            continue
+        d = max(abs(ref[i * 3 + k] - cur[i * 3 + k]) for k in range(3))
+        tot += d
+        n += 1
+        heat[i] = d
+        if d > threshold:
+            changed += 1
+    dd = bin(int(dhash(w, h, ref), 16) ^ int(dhash(w, h, cur), 16)).count("1")
+    return {"mean_diff": round(tot / n, 2) if n else 0.0, "changed_pct": round(100.0 * changed / n, 2) if n else 0.0,
+            "dhash_distance": dd, "compared_px": n, "threshold": threshold}, bytes(heat)
+
+
+def cmd_diff(cfg, args):
+    """Live screen vs a reference image (a `swkit grid ref.png` or `swkit shot` file); read-only."""
+    rw, rh, ref = png_read(Path(args.reference).read_bytes()) if args.reference.lower().endswith(".png") else (0, 0, b"")
+    if not rw:
+        raise SwkitError("reference must be a PNG (swkit grid ref.png)", EXIT_USAGE)
+    masks = []
+    for m in args.mask or ():
+        try:
+            v = [float(x) for x in m.split(",")]
+            assert len(v) == 4
+        except (ValueError, AssertionError):
+            raise SwkitError(f"--mask wants x0,y0,x1,y1 in 1280x720 pixels: {m}", EXIT_USAGE)
+        masks.append(v)
+    with Conn(cfg["host"], cfg["port"], timeout=20) as c:
+        w, h, cur = grab_grid(c)
+    ref = resample(rw, rh, ref, w, h)
+    m, heat = image_diff(w, h, ref, cur, args.threshold, masks)
+    res = dict({"ok": True, "w": w, "h": h, "reference": str(Path(args.reference).resolve())}, **m)
+    res["match"] = m["changed_pct"] <= args.max_changed
+    if args.save:
+        Path(args.save).write_bytes(png_bytes(w, h, cur, 1))
+        res["current"] = str(Path(args.save).resolve())
+    if args.heatmap:   # changed pixels red over a dimmed current frame
+        img = bytearray()
+        for i in range(w * h):
+            if heat[i] > args.threshold:
+                img += bytes((255, min(255, 64 + heat[i]), 0)) if heat[i] < 128 else b"\xff\x00\x00"
+            else:
+                img += bytes(v // 3 for v in cur[i * 3:i * 3 + 3])
+        Path(args.heatmap).write_bytes(png_bytes(w, h, bytes(img), 4))
+        res["heatmap"] = str(Path(args.heatmap).resolve())
+    if not res["match"] and args.fail:
+        raise SwkitError(f"screen differs from reference: {m['changed_pct']} % changed", EXIT_ERR, **res)
+    return res
 
 
 def cmd_pixel(cfg, args):
@@ -1702,6 +1830,7 @@ def cmd_run(cfg, args):
                 return False
 
         upload_failed = False
+        ring = ClipRing(cfg, args.clip_fps, args.clip_seconds) if (args.clip_on_crash or args.clip_always) else None
         perf = PerfLog(cfg, run_dir / "perf.csv") if args.perf_every else None
         next_perf = t0
         with open(nxlog, "wb") as lf:
@@ -1748,6 +1877,8 @@ def cmd_run(cfg, args):
                     p.wait(5)
                 except subprocess.TimeoutExpired:
                     p.kill()
+        if ring:   # the last frames include the moment the app ended
+            ring.stop()
         if target is not None:
             try:   # unregister, so a later unregistered stream from this console does not land in this log
                 if target.read_text(encoding="utf-8-sig").strip() == str(logf.resolve()):
@@ -1797,10 +1928,14 @@ def cmd_run(cfg, args):
                         res["error_dialog"] = "dismissed"
             except SwkitError as e:
                 res["error_dialog"] = f"not dismissed: {e}"
+            if crash and ring:
+                res["crash_clip"] = ring.save(run_dir / "crash_clip_frames", run_dir / "crash_clip.mp4")
             if crash:
                 res["crash"] = crash
                 raise SwkitError(f"the app crashed ({crash.get('exception') or crash.get('result')}); see crash.backtrace",
                                  EXIT_ERR, **res)
+        if ring and args.clip_always and "crash_clip" not in res:
+            res["clip"] = ring.save(run_dir / "clip_frames", run_dir / "clip.mp4")
         if upload_failed:
             res["log_tail"] = nxtext.splitlines()[-15:]
             raise SwkitError(f"nxlink upload failed (exit {p.returncode}); see log_tail", EXIT_ERR, **res)
@@ -2184,7 +2319,7 @@ def record_frames(c, seconds, fps, folder: Path) -> list:
     return frames
 
 
-def encode_clip(frames, out: Path, ffmpeg, fps_out=30) -> dict:
+def encode_clip(frames, out: Path, ffmpeg, fps_out=30, subs: Path = None) -> dict:
     """Frames with their real timestamps -> constant-rate H.264 MP4 (concat demuxer with per-frame durations)."""
     lst = out.with_suffix(".txt")
     with open(lst, "w", encoding="utf-8") as h:
@@ -2192,8 +2327,10 @@ def encode_clip(frames, out: Path, ffmpeg, fps_out=30) -> dict:
             nxt = frames[i + 1][0] if i + 1 < len(frames) else t + (t - frames[i - 1][0] if i else 0.05)
             h.write(f"file '{f.resolve().as_posix()}'\nduration {max(nxt - t, 0.001):.4f}\n")
         h.write(f"file '{frames[-1][1].resolve().as_posix()}'\n")
-    cmd = [ffmpeg, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-vf", f"fps={fps_out}",
-           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", str(out)]
+    cmd = [ffmpeg, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst)]
+    if subs:   # soft subtitle track (telemetry), no font or burn-in needed
+        cmd += ["-i", str(subs), "-map", "0:v", "-map", "1:s", "-c:s", "mov_text", "-metadata:s:s:0", "title=telemetry"]
+    cmd += ["-vf", f"fps={fps_out}", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", str(out)]
     p = subprocess.run(cmd, capture_output=True, text=True)
     lst.unlink(missing_ok=True)
     if p.returncode:
@@ -2201,20 +2338,133 @@ def encode_clip(frames, out: Path, ffmpeg, fps_out=30) -> dict:
     return {"video": str(out.resolve()), "bytes": out.stat().st_size}
 
 
+class ClipRing:
+    """0.6.2: keeps the last `seconds` of screen at `fps` in memory while an app runs (own connection, one capture per
+    frame, nothing pipelined). Opt-in: each capture costs the running app a little (README "Recording cost")."""
+
+    def __init__(self, cfg, fps, seconds):
+        import collections
+        import threading
+        self.cfg, self.gap = cfg, 1.0 / fps
+        self.frames = collections.deque(maxlen=max(2, int(round(fps * seconds))))
+        self.stop_ev = threading.Event()
+        self.errors = 0
+        self.t0 = time.monotonic()
+        self.th = threading.Thread(target=self._loop, daemon=True)
+        self.th.start()
+
+    def _loop(self):
+        c = None
+        nxt = time.monotonic()
+        while not self.stop_ev.is_set():
+            try:
+                if c is None:
+                    c = Conn(self.cfg["host"], self.cfg["port"], timeout=10)
+                jpg = grab_jpeg(c)
+                self.frames.append((time.monotonic() - self.t0, jpg))
+            except SwkitError:
+                self.errors += 1
+                if c:
+                    c.close()
+                c = None
+                self.stop_ev.wait(1.0)
+            nxt += self.gap
+            self.stop_ev.wait(max(0.0, nxt - time.monotonic()))
+            nxt = max(nxt, time.monotonic() - self.gap)
+        if c:
+            c.close()
+
+    def stop(self):
+        self.stop_ev.set()
+        self.th.join(15)
+
+    def save(self, folder: Path, video: Path) -> dict:
+        """Write the buffered frames (and an MP4 when ffmpeg is there)."""
+        folder.mkdir(parents=True, exist_ok=True)
+        frames = []
+        for i, (t, jpg) in enumerate(list(self.frames)):
+            f = folder / f"frame_{i:05d}.jpg"
+            f.write_bytes(jpg)
+            frames.append((t, f))
+        out = {"frames": len(frames), "frames_dir": str(folder.resolve()), "capture_errors": self.errors}
+        if len(frames) >= 2:
+            out["covers_s"] = round(frames[-1][0] - frames[0][0], 1)
+            ff = find_ffmpeg()
+            if ff:
+                try:
+                    out.update(encode_clip(frames, video, ff))
+                except SwkitError as e:
+                    out["video_error"] = str(e)
+        return out
+
+
+def _srt_time(t):
+    ms = int(round(max(t, 0) * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def perf_srt(rows, every, offset, path: Path):
+    """Telemetry samples -> SRT, one cue per sample, times relative to the first video frame."""
+    with open(path, "w", encoding="utf-8", newline="\n") as h:
+        for i, r in enumerate(rows):
+            a = r["t"] - offset
+            b = (rows[i + 1]["t"] if i + 1 < len(rows) else r["t"] + every) - offset
+            if b <= 0:
+                continue
+            parts = []
+            if r.get("cpu_mhz") is not None:
+                parts.append(f"CPU {r['cpu_mhz']} GPU {r.get('gpu_mhz')} EMC {r.get('emc_mhz')} MHz")
+            if r.get("soc_c") is not None:
+                parts.append(f"SoC {r['soc_c']} C PCB {r.get('pcb_c')} C")
+            if r.get("batt_ma") is not None:
+                parts.append(f"{r['batt_ma']} mA")
+            h.write(f"{i + 1}\n{_srt_time(a)} --> {_srt_time(b)}\n{' | '.join(parts) or 'no data'}\n\n")
+
+
 def cmd_clip(cfg, args):
-    """Record the screen for --seconds into an MP4 (needs ffmpeg) plus the JPEG frames. Read-only: no lease needed."""
+    """Record the screen for --seconds into an MP4 (needs ffmpeg) plus the JPEG frames. Read-only: no lease needed.
+    --perf S adds telemetry every S s on a second connection: <out>.perf.csv + a soft subtitle track in the MP4."""
+    import threading
     out = Path(args.output)
     folder = Path(args.frames) if args.frames else out.with_name(out.stem + "_frames")
-    with Conn(cfg["host"], cfg["port"], timeout=15) as c:
-        frames = record_frames(c, args.seconds, args.fps, folder)
+    perf, stop, th = None, threading.Event(), None
+    if args.perf:
+        perf = PerfLog(cfg, out.with_name(out.stem + ".perf.csv"))
+
+        def loop():
+            while not stop.is_set():
+                try:
+                    perf.sample()
+                except SwkitError:
+                    pass
+                stop.wait(args.perf)
+        th = threading.Thread(target=loop, daemon=True)
+        th.start()
+    try:
+        with Conn(cfg["host"], cfg["port"], timeout=15) as c:
+            t_clip = time.monotonic()
+            frames = record_frames(c, args.seconds, args.fps, folder)
+    finally:
+        if perf:
+            stop.set()
+            th.join(15)
+            perf.close()
     if not frames:
         raise SwkitError("no frames captured")
+    subs = None
+    if perf:   # frame times count from t_clip, perf times from perf.t0
+        off = (t_clip - perf.t0) + frames[0][0]
+        subs = out.with_name(out.stem + ".perf.srt")
+        perf_srt(perf.rows, args.perf, off, subs)
     span = frames[-1][0] - frames[0][0]
     res = {"ok": True, "frames": len(frames), "frames_dir": str(folder.resolve()), "s": round(frames[-1][0], 2),
            "fps": round((len(frames) - 1) / span, 1) if span > 0 else None}
     ff = None if args.frames_only else find_ffmpeg()
+    if perf:
+        res["perf"] = perf.summary()
+        res["perf"]["srt"] = str(subs.resolve())
     if ff:
-        res.update(encode_clip(frames, out, ff))
+        res.update(encode_clip(frames, out, ff, subs=subs if perf and perf.rows else None))
         if not args.keep_frames and not args.frames:
             shutil.rmtree(folder, ignore_errors=True)
             res.pop("frames_dir")
@@ -2646,6 +2896,12 @@ def build_parser():
     p.add_argument("--elf", help="symbols for crash backtraces (default: the .elf next to the .nro)")
     p.add_argument("--no-crash", action="store_true", help="don't look for Atmosphere crash reports after the run")
     p.add_argument("--reboot-after", type=int, default=0, metavar="N", help="reboot first when the console has N+ launches since boot")
+    p.add_argument("--clip-on-crash", action="store_true",
+                   help="opt-in: keep the last --clip-seconds of screen in memory, save crash_clip.mp4 when the app crashes "
+                        "(costs the app ~0.6 %% frame time at 5 fps)")
+    p.add_argument("--clip-always", action="store_true", help="like --clip-on-crash, but save clip.mp4 after every run")
+    p.add_argument("--clip-fps", type=float, default=5.0)
+    p.add_argument("--clip-seconds", type=float, default=10.0)
     p = sp.add_parser("mux", help="PC-wide nxlink stdio listener used by `run`: status | start | stop")
     p.add_argument("action", nargs="?", default="status", choices=("status", "start", "stop"))
     p = sp.add_parser("perf", help="telemetry: CPU/GPU/EMC clocks, SoC/PCB temperature, battery current (no capture)")
@@ -2656,6 +2912,14 @@ def build_parser():
     p = sp.add_parser("settings", help="show unattended-use settings; --auto-sleep never disables Auto-Sleep (ask the user first)")
     p.add_argument("--auto-sleep", help="handheld Auto-Sleep: " + " | ".join(HANDHELD_PLANS) + " (or a raw value 0-7)")
     p.add_argument("--docked-sleep", help="docked (TV) Auto-Sleep: " + " | ".join(CONSOLE_PLANS) + " (or a raw value 0-7)")
+    p = sp.add_parser("diff", help="compare the live screen with a reference PNG (from `swkit grid ref.png`); read-only")
+    p.add_argument("reference")
+    p.add_argument("--mask", action="append", metavar="X0,Y0,X1,Y1", help="ignore this area (1280x720 pixels); repeatable")
+    p.add_argument("--threshold", type=int, default=24, help="per-pixel channel difference that counts as changed (0-255)")
+    p.add_argument("--max-changed", type=float, default=2.0, help="match when at most this %% of pixels changed")
+    p.add_argument("--fail", action="store_true", help="exit non-zero when it doesn't match")
+    p.add_argument("--save", help="also write the current grid as PNG")
+    p.add_argument("--heatmap", help="write a PNG with changed pixels in red")
     p = sp.add_parser("clip", help="record the screen into an MP4 (ffmpeg) + JPEG frames, ~15-20 fps over Wi-Fi")
     p.add_argument("output", help="out.mp4")
     p.add_argument("--seconds", type=float, default=10.0)
@@ -2663,6 +2927,8 @@ def build_parser():
     p.add_argument("--frames", help="folder for the JPEG frames (kept); default: <output>_frames, deleted after encoding")
     p.add_argument("--keep-frames", action="store_true")
     p.add_argument("--frames-only", action="store_true", help="no ffmpeg, keep the frames")
+    p.add_argument("--perf", type=float, default=0, metavar="S",
+                   help="telemetry every S s (clocks / temps / battery): <out>.perf.csv + .srt, muxed as a subtitle track")
     p = sp.add_parser("doctor", help="check everything that breaks unattended use (console settings, reboot setup, firewall)")
     p.add_argument("--no-net", action="store_true", help="skip the console -> PC connection test")
     p.add_argument("--launch-warn", type=int, default=60)
@@ -2699,7 +2965,7 @@ COMMANDS = {
     "get": cmd_get, "tail": cmd_tail, "put": cmd_put, "sync": cmd_sync, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
     "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "setup": cmd_setup, "install-sysmodule": cmd_install,
     "bench": cmd_bench, "mux": cmd_mux, "perf": cmd_perf, "doctor": cmd_doctor, "wake": cmd_wake, "symbolize": cmd_symbolize,
-    "macro": cmd_macro, "clip": cmd_clip, "settings": cmd_settings, "resources": cmd_resources,
+    "macro": cmd_macro, "clip": cmd_clip, "diff": cmd_diff, "settings": cmd_settings, "resources": cmd_resources,
 }
 NO_CONSOLE = ("mux", "symbolize")
 
@@ -2711,7 +2977,8 @@ def _fan_paths(args) -> dict:
     file_ = lambda v: (lambda n: str(Path(v).with_name(f"{Path(v).stem}.{n}{Path(v).suffix}")))
     rules = {"run": [("out", "dir")], "crashes": [("fetch", "dir")], "reboot": [("frames", "dir")],
              "install-sysmodule": [("frames", "dir")], "shot": [("output", "file")], "grid": [("output", "file")],
-             "screen": [("output", "file")], "perf": [("out", "file")], "tail": [("out", "file")], "clip": [("output", "file"), ("frames", "dir")], "get": [("local", "getlocal")]}
+             "screen": [("output", "file")], "perf": [("out", "file")], "tail": [("out", "file")], "clip": [("output", "file"), ("frames", "dir")],
+             "diff": [("save", "file"), ("heatmap", "file")], "get": [("local", "getlocal")]}
     if args.cmd == "macro" and args.action == "record":
         rules["macro"] = [("file", "file")]
     out = {}

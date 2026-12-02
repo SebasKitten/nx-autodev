@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.2 (2026-12-02)
+swkit only; the sysmodule stays at 0.6.1 (`exefs.nsp` SHA-256 `5FC88211CD81D916FD05B2957BAD3CC9AA9DB3843C12C0D0C48C0643C621589F`).
+
+- `run --clip-on-crash` (opt-in): keeps the last `--clip-seconds` (10) of screen at `--clip-fps` (5) in PC memory and writes `crash_clip.mp4` + frames to the run folder when the app crashes; `--clip-always` saves `clip.mp4` after every run. Cost for the app: +0.6 % mean frame time at 5 fps (OLED, nxbench, 3 runs per arm). Verified with a real Data Abort on the OLED.
+- `swkit diff REF.png`: live screen vs a reference grid PNG; `changed_pct`, `mean_diff`, `dhash_distance`, `--mask`, `--heatmap`, `--fail`. Includes a small PNG decoder (all five filter types).
+- `clip --perf S`: telemetry during a recording: `<out>.perf.csv`, an `.srt`, and a soft subtitle track (mov_text) in the MP4.
+- MCP: `switch_diff`; `switch_run` takes `clip_on_crash`, `switch_clip` takes `perf`.
+
 ## 0.6.1 (2026-12-02)
 Sysmodule `exefs.nsp` SHA-256 `5FC88211CD81D916FD05B2957BAD3CC9AA9DB3843C12C0D0C48C0643C621589F`.
 

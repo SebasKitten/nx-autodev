@@ -71,11 +71,14 @@ TOOLS = {
                      "(symbolized). The main test loop.", nro=s("path to the .nro on the PC", True),
                      args=s("arguments for the app"), timeout=n("seconds (default 120)"), shot_every=n("screenshot every S s"),
                      perf_every=n("telemetry every S s"), elf=s("ELF for symbolizing a crash (default: next to the .nro)"),
-                     out=s("run folder (default: state dir)")),
+                     out=s("run folder (default: state dir)"),
+                     clip_on_crash=b("opt-in: keep the last 10 s of screen (5 fps) in memory, save crash_clip.mp4 if the app "
+                                     "crashes; costs the app ~0.6 % frame time, so leave it off for performance runs")),
                    lambda a: ["run", "--timeout", str(a.get("timeout", 120))]
                    + (["--shot-every", str(a["shot_every"])] if a.get("shot_every") else [])
                    + (["--perf-every", str(a["perf_every"])] if a.get("perf_every") else [])
                    + (["--elf", a["elf"]] if a.get("elf") else []) + (["--out", a["out"]] if a.get("out") else [])
+                   + (["--clip-on-crash"] if a.get("clip_on_crash") else [])
                    + ["--", a["nro"]] + shlex.split(a.get("args") or "")),
     "switch_close": (S("Close the running title (verified close dialog)."), lambda a: ["close"]),
     "switch_launch": (S("Launch the HOME tile into hbmenu (title override)."), lambda a: ["launch"]),
@@ -97,8 +100,16 @@ TOOLS = {
                     lambda a: ["tail", a["remote"], "-n", str(int(a.get("lines", 20)))]),
     "switch_crashes": (S("List Atmosphere crash reports, optionally download them.", fetch=s("PC folder to download into")),
                        lambda a: ["crashes"] + (["--fetch", a["fetch"]] if a.get("fetch") else [])),
-    "switch_clip": (S("Record the screen into an MP4 (~15-20 fps).", output=s("PC path of the .mp4", True), seconds=n("default 10")),
-                    lambda a: ["clip", a["output"], "--seconds", str(a.get("seconds", 10))]),
+    "switch_clip": (S("Record the screen into an MP4 (~15-20 fps).", output=s("PC path of the .mp4", True), seconds=n("default 10"),
+                      perf=n("also log telemetry every S s (CSV + subtitle track)")),
+                    lambda a: ["clip", a["output"], "--seconds", str(a.get("seconds", 10))]
+                    + (["--perf", str(a["perf"])] if a.get("perf") else [])),
+    "switch_diff": (S("Compare the live screen with a reference PNG saved by `swkit grid ref.png` (160x90 grid).",
+                      reference=s("PC path of the reference PNG", True),
+                      mask=s("areas to ignore, 'x0,y0,x1,y1;...' in 1280x720 pixels"), heatmap=s("PC path for a diff PNG")),
+                    lambda a: ["diff", a["reference"]] + [x for m in (a.get("mask") or "").split(";") if m.strip()
+                                                         for x in ("--mask", m.strip())]
+                    + (["--heatmap", a["heatmap"]] if a.get("heatmap") else [])),
     "switch_macro": (S("Play a macro file (press / stick / touch / wait / screen steps).", file=s("PC path", True)),
                      lambda a: ["macro", "play", a["file"]]),
     "switch_reboot": (S("Reboot the console back to HOME (verified). Always call with dry=true first and check the plan.",
