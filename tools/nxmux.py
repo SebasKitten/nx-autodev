@@ -98,6 +98,14 @@ def main(argv=None):
         path = target_for(ip)
         mlog("%s connected -> %s" % (ip, path))
         n = 0
+        cap = None
+        if path.endswith(".unregistered.txt"):   # 0.6.3: output nobody asked for is capped (1 MiB per stream, file rotated at 4 MiB)
+            cap = 1 << 20
+            try:
+                if os.path.getsize(path) > 4 << 20:
+                    os.replace(path, path + ".old")
+            except OSError:
+                pass
         try:
             conn.settimeout(None)
             with open_append(path) as out:
@@ -110,6 +118,9 @@ def main(argv=None):
                         break
                     out.write(b)
                     n += len(b)
+                    if cap is not None and n >= cap:
+                        mlog("%s unregistered stream over %d bytes: closed" % (ip, cap))
+                        break
         except OSError as e:
             mlog("%s error %s" % (ip, e))
         finally:

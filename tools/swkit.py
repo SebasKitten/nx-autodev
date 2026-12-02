@@ -27,8 +27,8 @@ import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.6.2"
-MIN_KIT = (0, 6, 1)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
+VERSION = "0.6.3"
+MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
@@ -131,7 +131,7 @@ class Conn:
 
     def send(self, line: str, payload: bytes = b""):
         self.s.settimeout(self.timeout)
-        self.s.sendall(line.encode("ascii") + b"\r\n" + payload)
+        self.s.sendall(line.encode("utf-8") + b"\r\n" + payload)   # 0.6.3: UTF-8 (FAT names are UTF-8)
 
     def _fill(self, deadline):
         rem = deadline - time.monotonic()
@@ -159,7 +159,7 @@ class Conn:
             self._fill(deadline)
         ln = bytes(self.buf[:i])
         del self.buf[:i + 1]
-        return ln.rstrip(b"\r").decode("ascii", "replace")
+        return ln.rstrip(b"\r").decode("utf-8", "replace")
 
     def exact(self, n, timeout=None) -> bytes:
         deadline = time.monotonic() + (timeout or max(self.timeout, n / 200_000))
@@ -1046,6 +1046,10 @@ def file_list(c, path="", force=False, missing_ok=False) -> list:
         if ln.startswith("END"):
             return out
         kind, size, name = ln.split(" ", 2)
+        # 0.6.3: names become PC paths in `get <folder>` / `crashes --fetch`: never trust a separator or a parent
+        # reference from the other end (a spoofed host could otherwise write outside the target folder)
+        if not name or name in (".", "..") or any(ch in name for ch in "/\\:") or any(ord(ch) < 32 for ch in name):
+            raise SwkitError(f"fileList: refusing entry name {name!r}")
         out.append((kind, None if size == "-" else int(size), name))
 
 
@@ -1210,14 +1214,22 @@ def remote_put(c, src, remote: str, force=False) -> dict:
         raise SwkitError(f"{remote} is write-protected on the console (system / boot / kit config files): add --force "
                          "only if you mean it", EXIT_REFUSED)
     size = len(src) if isinstance(src, (bytes, bytearray)) else Path(src).stat().st_size
+    h = hashlib.sha256()
     c.send(f"filePut {sd_path(remote)} {size}" + (" force" if force else ""))
     try:
         if isinstance(src, (bytes, bytearray)):
+            h.update(src)
             c.s.sendall(src)
-        else:
+        else:   # 0.6.3: exactly `size` bytes (a file growing during the upload sent extra bytes, read as commands)
             with open(src, "rb") as f:
-                for chunk in iter(lambda: f.read(1 << 20), b""):
+                left = size
+                while left:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        raise SwkitError(f"{src} shrank during the upload")
+                    h.update(chunk)
                     c.s.sendall(chunk)
+                    left -= len(chunk)
     except OSError as e:   # the console refused (bad path) and closed, or the link died: read its reason if it sent one
         try:
             ln = c.line(timeout=2)
@@ -1227,7 +1239,12 @@ def remote_put(c, src, remote: str, force=False) -> dict:
     ln = c.line(timeout=max(30, size / 1_000_000))   # the reply comes after the last byte is written to SD
     if not ln.startswith("OK"):
         raise SwkitError(ln or "filePut: no reply")
-    return parse_kv(ln)
+    kv = parse_kv(ln)
+    if kv.get("sha256") and kv["sha256"] != h.hexdigest():   # 0.6.3: the console hashes what it received
+        raise SwkitError(f"upload of {remote}: SHA-256 mismatch (console {kv['sha256']}, local {h.hexdigest()})")
+    kv["sha256"] = h.hexdigest()
+    kv["verified"] = "sha256" in ln
+    return kv
 
 
 def cmd_put(cfg, args):
@@ -1337,10 +1354,13 @@ def cmd_sync(cfg, args):
         if check and not args.size_only:
             mode = "sha256"
             th = time.perf_counter()
-            rh = _remote_hashes(c, [full(r) for r in check], {full(r): lst[r].st_size for r in check})
-            hashed = time.perf_counter() - th
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(2) as ex:   # 0.6.3: local hashes while the console hashes
+                local = {r: ex.submit(_local_sha, files[r]) for r in check}
+                rh = _remote_hashes(c, [full(r) for r in check], {full(r): lst[r].st_size for r in check})
+                hashed = time.perf_counter() - th
             for r in check:
-                h = _local_sha(files[r])
+                h = local[r].result()
                 if rh.get(full(r)) == h:
                     same += 1
                     man[r] = [lst[r].st_size, lst[r].st_mtime_ns, h]
@@ -1352,7 +1372,7 @@ def cmd_sync(cfg, args):
             for r in sorted(need):
                 for attempt in (1, 2):   # one retry on a fresh connection (Wi-Fi stall / dropped link)
                     try:
-                        remote_put(c, files[r], full(r), args.force)
+                        dev = remote_put(c, files[r], full(r), args.force)
                         break
                     except SwkitError as e:
                         if attempt == 2 or e.code == EXIT_REFUSED or not ("closed" in str(e) or "lost" in str(e)
@@ -1363,7 +1383,7 @@ def cmd_sync(cfg, args):
                         c = Conn(cfg["host"], cfg["port"], timeout=30)
                 up.append(r)
                 sent += lst[r].st_size
-                man[r] = [lst[r].st_size, lst[r].st_mtime_ns, None]
+                man[r] = [lst[r].st_size, lst[r].st_mtime_ns, dev["sha256"] if dev.get("verified") else None]
         if args.delete and not args.dry:
             for r in extra:
                 ln = c.query(f"fileDel {sd_path(full(r))}" + (" force" if args.force else ""))
@@ -1834,7 +1854,8 @@ def cmd_run(cfg, args):
         perf = PerfLog(cfg, run_dir / "perf.csv") if args.perf_every else None
         next_perf = t0
         with open(nxlog, "wb") as lf:
-            p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT)
+          p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT)
+          try:   # 0.6.3: nxlink never outlives swkit (Ctrl+C / an error used to leave it holding port 28771)
             next_shot = t0 + args.shot_every if args.shot_every else None
             while time.monotonic() - t0 < args.timeout:
                 if perf and time.monotonic() >= next_perf:
@@ -1871,6 +1892,7 @@ def cmd_run(cfg, args):
                 timed_out = not (upload_failed or "starting server" in nxlog.read_text(encoding="utf-8", errors="replace"))
             else:
                 timed_out = p.poll() is None
+          finally:
             if p.poll() is None:
                 p.terminate()
                 try:
@@ -2319,14 +2341,19 @@ def record_frames(c, seconds, fps, folder: Path) -> list:
     return frames
 
 
+def _ffq(p: Path) -> str:
+    """Quote a path for an ffmpeg concat list (a ' in the path broke the list)."""
+    return "'" + p.resolve().as_posix().replace("'", "'\\''") + "'"
+
+
 def encode_clip(frames, out: Path, ffmpeg, fps_out=30, subs: Path = None) -> dict:
     """Frames with their real timestamps -> constant-rate H.264 MP4 (concat demuxer with per-frame durations)."""
     lst = out.with_suffix(".txt")
     with open(lst, "w", encoding="utf-8") as h:
         for i, (t, f) in enumerate(frames):
             nxt = frames[i + 1][0] if i + 1 < len(frames) else t + (t - frames[i - 1][0] if i else 0.05)
-            h.write(f"file '{f.resolve().as_posix()}'\nduration {max(nxt - t, 0.001):.4f}\n")
-        h.write(f"file '{frames[-1][1].resolve().as_posix()}'\n")
+            h.write(f"file {_ffq(f)}\nduration {max(nxt - t, 0.001):.4f}\n")
+        h.write(f"file {_ffq(frames[-1][1])}\n")
     cmd = [ffmpeg, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst)]
     if subs:   # soft subtitle track (telemetry), no font or burn-in needed
         cmd += ["-i", str(subs), "-map", "0:v", "-map", "1:s", "-c:s", "mov_text", "-metadata:s:s:0", "title=telemetry"]

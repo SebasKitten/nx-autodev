@@ -444,6 +444,26 @@ class KitTest(KitBase):
         open(src, "wb").write(bytes(300000))
         rc, r = self.sw("put", src, "switch/t.bin")
         self.assertEqual((rc, r["device"]["thread"]), (0, 1), r)
+        self.assertTrue(r["device"]["verified"], r)   # 0.6.3: console-side SHA-256 compared
+
+    def test_file_list_refuses_path_names(self):
+        class FakeConn:
+            def __init__(self, lines):
+                self.lines = list(lines)
+
+            def send(self, _):
+                pass
+
+            def line(self, timeout=None):
+                return self.lines.pop(0)
+        for bad in ("..", "a/b", "..\\x", "C:x"):
+            with self.assertRaises(swkit.SwkitError):
+                swkit.file_list(FakeConn([f"F 1 {bad}", "END 1"]), "switch")
+        self.assertEqual(swkit.file_list(FakeConn(["F 1 ok name.txt", "END 1"]), "switch"), [("F", 1, "ok name.txt")])
+
+    def test_ffmpeg_concat_quote(self):
+        q = swkit._ffq(Path(self.tmp) / "it's.jpg")
+        self.assertTrue(q.endswith("it'\\''s.jpg'"), q)
 
     def test_bad_sd_paths_rejected(self):
         src = os.path.join(self.tmp, "t.bin")
@@ -915,12 +935,14 @@ class McpTest(KitBase):
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
                 {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "switch_info", "arguments": {"host": "127.0.0.1"}}},
                 {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "switch_shot", "arguments": {"host": "127.0.0.1"}}},
-                {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "nope", "arguments": {}}}]
+                {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "nope", "arguments": {}}},
+                {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "switch_cli", "arguments":
+                 {"host": "127.0.0.1", "argv": ["rm", "atmosphere/x", "--force"]}}}]
         env = dict(os.environ, **self.env, SWITCH_PORT=str(self.port))
         p = subprocess.run([sys.executable, os.path.join(HERE, "..", "tools", "swkit_mcp.py")],
                            input="".join(json.dumps(r) + "\n" for r in reqs), capture_output=True, text=True, env=env, timeout=60)
         out = {r["id"]: r for r in map(json.loads, p.stdout.splitlines())}
-        self.assertEqual(sorted(out), [1, 2, 3, 4, 5])
+        self.assertEqual(sorted(out), [1, 2, 3, 4, 5, 6])
         self.assertEqual(out[1]["result"]["serverInfo"]["name"], "nx-autodev")
         names = [t["name"] for t in out[2]["result"]["tools"]]
         self.assertIn("switch_run", names)
@@ -928,19 +950,21 @@ class McpTest(KitBase):
         self.assertTrue(info["kit"], info)
         self.assertEqual(out[4]["result"]["content"][0]["type"], "image")
         self.assertIn("error", out[5])
+        self.assertTrue(out[6]["result"]["isError"])   # 0.6.3: --force through switch_cli needs SWKIT_MCP_ALLOW_FORCE=1
+        self.assertIn("refuses --force", out[6]["result"]["content"][0]["text"])
 
 
 class OldKitTest(KitBase):
     def tearDown(self):
-        mock_botbase.State.kit = "0.6.1"
+        mock_botbase.State.kit = "0.6.3"
         swkit._KIT.clear()
 
     def test_old_sysmodule_refused(self):
-        mock_botbase.State.kit = "0.6.0"
+        mock_botbase.State.kit = "0.6.1"
         swkit._KIT.clear()
         rc, r = self.sw("sysinfo")
         self.assertEqual(rc, swkit.EXIT_REFUSED, r)
-        self.assertIn("0.6.1", r["error"])
+        self.assertIn("0.6.3", r["error"])
         rc, r = self.sw("info")   # info still answers and says it is unsupported
         self.assertEqual((rc, r["supported"]), (0, False), r)
 

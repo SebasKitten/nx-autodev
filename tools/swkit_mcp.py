@@ -119,20 +119,33 @@ TOOLS = {
                        tag=s("lease tag (take)"), minutes=n("lease length (take)")),
                      lambda a: ["lease", a["action"]] + (["--tag", a["tag"]] if a.get("tag") else [])
                      + (["--minutes", str(int(a["minutes"]))] if a.get("minutes") else [])),
-    "switch_cli": (S("Any other swkit command, as an argument list (see `swkit --help`).",
+    "switch_cli": (S("Any other swkit command, as an argument list (see `swkit --help`). --force / --ignore-lease / --token "
+                     "are refused unless the user set SWKIT_MCP_ALLOW_FORCE=1.",
                      argv={"type": "array", "items": {"type": "string"}, "description": "e.g. [\"sysinfo\"]", "required": True}),
                    lambda a: list(a["argv"])),
 }
 
 
+GUARDED = ("--force", "--ignore-lease", "--token")
+
+
 def swkit(argv, a, timeout=None):
+    if timeout is None:   # 0.6.3: never hang the server: the tool's own timeout + margin, else 15 min
+        try:
+            timeout = float(a.get("timeout") or a.get("seconds") or a.get("duration") or 0) + 120 or None
+        except (TypeError, ValueError):
+            timeout = None
+        timeout = timeout if timeout and timeout > 120 else 900
     pre = []
     if a.get("console"):
         pre = ["--console", a["console"]]
     elif a.get("host"):
         pre = ["--host", a["host"]]
-    p = subprocess.run([sys.executable, SWKIT] + pre + argv, capture_output=True, text=True, timeout=timeout,
-                       encoding="utf-8", errors="replace")
+    try:
+        p = subprocess.run([sys.executable, SWKIT] + pre + argv, capture_output=True, text=True, timeout=timeout,
+                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)   # children never read the JSON-RPC stdin
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"swkit did not finish within {int(timeout)} s"}, "", 4
     out = p.stdout.strip().splitlines()
     try:
         res = json.loads(out[-1])
@@ -157,7 +170,12 @@ def call(name, a):
         finally:
             os.remove(path)
     spec, build = TOOLS[name]
-    res, extra, rc = swkit(build(a), a)
+    argv = build(a)
+    if name == "switch_cli" and os.environ.get("SWKIT_MCP_ALLOW_FORCE") != "1" and \
+            any(x == g or x.startswith(g + "=") for x in argv for g in GUARDED):
+        return [{"type": "text", "text": json.dumps({"ok": False, "error": "switch_cli refuses --force / --ignore-lease / --token; "
+                 "ask the user, who can run the command themselves or set SWKIT_MCP_ALLOW_FORCE=1"})}], True
+    res, extra, rc = swkit(argv, a)
     content = [{"type": "text", "text": json.dumps(res)}]
     if extra:
         content.insert(0, {"type": "text", "text": extra[-20000:]})
@@ -168,7 +186,7 @@ def handle(msg):
     m, mid = msg.get("method"), msg.get("id")
     if m == "initialize":
         return {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
-                "serverInfo": {"name": "nx-autodev", "version": "0.6.2"}}
+                "serverInfo": {"name": "nx-autodev", "version": "0.6.3"}}
     if m == "tools/list":
         return {"tools": [{"name": k, "description": v[0]["description"], "inputSchema": v[0]["schema"]} for k, v in TOOLS.items()]}
     if m == "tools/call":

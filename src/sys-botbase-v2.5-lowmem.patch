@@ -1,21 +1,56 @@
 diff --git a/sys-botbase/source/args.c b/sys-botbase/source/args.c
-index 8f907d9..3dc6661 100644
+index 8f907d9..957ac5a 100644
 --- a/sys-botbase/source/args.c
 +++ b/sys-botbase/source/args.c
-@@ -17,6 +17,7 @@ int parseArgs(char* origargstr, int (*callback)(int, char**))
+@@ -2,31 +2,18 @@
+ #include <stdlib.h>
+ #include <string.h>
  
-     if (argc == 0)
-     {
-+        free(argstr);   /* nx-autodev: was leaked on every empty line */
-         return (*callback)(argc, NULL);
+-int parseArgs(char* origargstr, int (*callback)(int, char**))
++// nx-autodev 0.6.3: the line is tokenised in place into a fixed array. Upstream made three heap copies per command
++// (line twice + argv), unchecked, before the auth check: one long line of short words exhausted the 2 MiB heap.
++#define AX_MAX_ARGS 256
++
++int parseArgs(char* argstr, int (*callback)(int, char**))
+ {
+-    char* argstr = malloc(strlen(origargstr) + 1);
+-    memcpy(argstr, origargstr, strlen(origargstr) + 1);
++    static char* argv[AX_MAX_ARGS];
+     int argc = 0;
+-
+-    char* tmpstr = malloc(strlen(argstr) + 1);
+-    memcpy(tmpstr, argstr, strlen(argstr) + 1);
+-    for (char* p = strtok(tmpstr, " \r\n"); p != NULL; p = strtok(NULL, " \r\n")) {
+-        argc++;
+-    }
+-    free(tmpstr);
+-
+-    if (argc == 0)
+-    {
+-        return (*callback)(argc, NULL);
++    char* save = NULL;
++    for (char* p = strtok_r(argstr, " \r\n", &save); p != NULL; p = strtok_r(NULL, " \r\n", &save)) {
++        if (argc == AX_MAX_ARGS) { printf("ERR too many arguments (max %d)\n", AX_MAX_ARGS); return 0; }
++        argv[argc++] = p;
      }
- 
+-
+-    char** argv = malloc(sizeof(char*) * argc);
+-    int i = 0;
+-    for (char* p = strtok(argstr, " \r\n"); p != NULL; p = strtok(NULL, " \r\n"))
+-        argv[i++] = p;
+-
+-    int ret = (*callback)(argc, argv);
+-    free(argv);
+-    free(argstr);
+-    return ret;
++    return (*callback)(argc, argc ? argv : NULL);
+ }
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..74fdb32
+index 0000000..a9deef1
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,947 @@
+@@ -0,0 +1,1015 @@
 +// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
@@ -76,6 +111,7 @@ index 0000000..74fdb32
 +#include <dirent.h>
 +#include <sys/stat.h>
 +#include <sys/socket.h>
++#include <fcntl.h>
 +#include "dcgrid.h"
 +
 +static int g_client_fd = -1;
@@ -156,6 +192,7 @@ index 0000000..74fdb32
 +    for (const char* s = rel; *s; ) {   // 0.3.2: no empty or "." components ("a//b", "./atmosphere" bypassed the protected check)
 +        const char* e = strchr(s, '/'); size_t k = e ? (size_t)(e - s) : strlen(s);
 +        if (k == 0 ? e != NULL : (k == 1 && s[0] == '.')) return 0;
++        if (k && (s[k - 1] == '.' || s[k - 1] == ' ')) return 0;   // 0.6.3: FAT drops trailing dots / spaces ("atmosphere./x")
 +        s += k + (e ? 1 : 0);
 +    }
 +    snprintf(out, sz, "sdmc:/%s", rel);
@@ -169,16 +206,18 @@ index 0000000..74fdb32
 +    }
 +    return 0;
 +}
++// 0.6.3: a top-level name with '~' may be a FAT 8.3 alias of a protected name (ATMOSP~1, BOOTLO~1, EXOSPH~1.INI)
++static int ax_tilde_root(const char* rel) { const char* e = strchr(rel, '/'); size_t k = e ? (size_t)(e - rel) : strlen(rel); return memchr(rel, '~', k) != NULL; }
 +// writes / deletes need "force": boot chain, system folders, and the kit's own config (token)
 +static int ax_protected(const char* rel) {
 +    static const char* const p[] = { "atmosphere/", "bootloader/", "nintendo/", "emummc/", "config/nx-autodev/",
 +                                     "payload.bin", "boot.dat", "boot.ini", "exosphere.ini", "hbmenu.nro" };
-+    return ax_match(rel, p, sizeof p / sizeof p[0]);
++    return ax_tilde_root(rel) || ax_match(rel, p, sizeof p / sizeof p[0]);
 +}
 +// reads / listings need "force": console-unique data (NAND/key backups, save data, emuMMC) and the auth token
 +static int ax_read_protected(const char* rel) {
 +    static const char* const p[] = { "nintendo/", "emummc/", "backup/", "config/nx-autodev/" };
-+    return ax_match(rel, p, sizeof p / sizeof p[0]);
++    return ax_tilde_root(rel) || ax_match(rel, p, sizeof p / sizeof p[0]);
 +}
 +static int ax_has_force(int argc, char** argv, int from) { for (int i = from; i < argc; i++) if (!strcmp(argv[i], "force")) return 1; return 0; }
 +
@@ -188,17 +227,18 @@ index 0000000..74fdb32
 +// The bsd service has a session pool (libnx num_bsd_sessions), so shutdown() is not queued behind the blocked call.
 +static volatile u64 ax_wd_last;
 +static volatile int ax_wd_fd = -1;
-+static volatile u32 ax_wd_fired;
++static volatile u32 ax_wd_fired, ax_wd_gen;
 +static inline void ax_wd_tick(void) { ax_wd_last = armGetSystemTick(); }
-+static inline void ax_wd_begin(int fd) { ax_wd_tick(); ax_wd_fd = fd; }
++static inline void ax_wd_begin(int fd) { ax_wd_tick(); ax_wd_gen++; ax_wd_fd = fd; }
 +static inline void ax_wd_end(void) { ax_wd_fd = -1; }
 +static u8 ax_wd_stack[0x2000] __attribute__((aligned(0x1000)));
 +static void ax_wd_thread(void* a) {
 +    (void)a;
 +    for (;;) {
 +        svcSleepThread(5000000000ll);
-+        int fd = ax_wd_fd;
-+        if (fd >= 0 && armTicksToNs(armGetSystemTick() - ax_wd_last) > 45000000000ull) {
++        u32 gen = ax_wd_gen; int fd = ax_wd_fd;
++        if (fd >= 0 && armTicksToNs(armGetSystemTick() - ax_wd_last) > 45000000000ull
++            && gen == ax_wd_gen && fd == ax_wd_fd) {   // 0.6.3: still the same command (not a reused fd of a later one)
 +            shutdown(fd, SHUT_RDWR); ax_wd_fired++; ax_wd_tick();
 +        }
 +    }
@@ -211,6 +251,17 @@ index 0000000..74fdb32
 +static int ax_recv_exact(int fd, u8* dst, u64 n) {
 +    u64 got = 0;
 +    while (got < n) { ssize_t r = recv(fd, dst + got, (size_t)(n - got), 0); if (r <= 0) return 0; got += (u64)r; ax_wd_tick(); }
++    return 1;
++}
++// 0.6.3: filePut payload. Like ax_recv_exact, plus a minimum rate: < 64 KB within a 10 s window drops the client
++// (one byte every few seconds reset both the 5 s receive timeout and the watchdog and held the main loop for good).
++static int ax_recv_rate(int fd, u8* dst, u64 n, u64* win_t, u64* win_b) {
++    u64 got = 0;
++    while (got < n) {
++        ssize_t r = recv(fd, dst + got, (size_t)(n - got), 0); if (r <= 0) return 0;
++        got += (u64)r; *win_b += (u64)r; ax_wd_tick();
++        if (armTicksToNs(armGetSystemTick() - *win_t) > 10000000000ull) { if (*win_b < 0x10000) return 0; *win_t = armGetSystemTick(); *win_b = 0; }
++    }
 +    return 1;
 +}
 +// 0.5.1: bulk send that can never wedge the main loop. A single blocking send() of more than the socket's TX buffer
@@ -281,8 +332,9 @@ index 0000000..74fdb32
 +    }
 +}
 +
-+// filePut fast path. Returns 0 ok, 1 write failed, 2 payload incomplete. Always drains n bytes unless the socket dies.
-+static int ax_put_direct(FsFileSystem* fs, const char* fsp_tmp, u64 n, int can_write, u64* t_rx, u64* t_wait, u64* t_alloc, int* threaded) {
++// filePut fast path. Returns 0 ok, 1 write failed, 2 payload incomplete. 0.6.3: stops at the first write failure (the
++// caller drops the client) and hashes the payload (SHA-256, CPU crypto extensions) while the writer thread writes.
++static int ax_put_direct(FsFileSystem* fs, const char* fsp_tmp, u64 n, int can_write, u64* t_rx, u64* t_wait, u64* t_alloc, int* threaded, u8* hash) {
 +    const u64 HALF = CAP_SIZE / 2;
 +    int have_file = 0;
 +    *t_rx = *t_wait = *t_alloc = 0; *threaded = 0; ax_wfail = 0; ax_wr_ticks = 0;
@@ -306,14 +358,18 @@ index 0000000..74fdb32
 +    }
 +    *threaded = use_thread;
 +    u64 off = 0; int rx_ok = 1, i = 0;
++    Sha256Context hctx; sha256ContextCreate(&hctx);
++    u64 win_t = armGetSystemTick(), win_b = 0;
 +    while (off < n) {
++        if (ax_wfail) break;   // SD full / write error: stop receiving (the client is dropped)
 +        u32 k = (u32)(n - off > HALF ? HALF : n - off);
 +        u8* buf = (u8*)g_cap_buf + (use_thread ? (u64)i * HALF : 0);
 +        if (use_thread) { u64 t = armGetSystemTick(); semaphoreWait(&ax_sfree); *t_wait += armGetSystemTick() - t; }
 +        u64 t = armGetSystemTick();
-+        int ok = ax_recv_exact(g_client_fd, buf, k);
++        int ok = ax_recv_rate(g_client_fd, buf, k, &win_t, &win_b);
 +        *t_rx += armGetSystemTick() - t;
 +        if (!ok) { rx_ok = 0; if (use_thread) semaphoreSignal(&ax_sfree); break; }
++        sha256ContextUpdate(&hctx, buf, k);
 +        if (use_thread) { ax_slot[i] = (AxSlot){ off, k, buf }; semaphoreSignal(&ax_sfull); i ^= 1; }
 +        else if (!ax_wfail) {
 +            u64 tw = armGetSystemTick();
@@ -328,6 +384,7 @@ index 0000000..74fdb32
 +        threadWaitForExit(&th); threadClose(&th);
 +    }
 +    if (have_file) { if (R_FAILED(fsFileFlush(&ax_wf))) ax_wfail = 1; fsFileClose(&ax_wf); }
++    sha256ContextGetHash(&hctx, hash);
 +    if (!rx_ok) { if (have_file) fsFsDeleteFile(fs, fsp_tmp); return 2; }
 +    if (ax_wfail) { if (have_file) fsFsDeleteFile(fs, fsp_tmp); return 1; }
 +    return 0;
@@ -484,7 +541,24 @@ index 0000000..74fdb32
 +static void ax_cli_add(int fd) { for (int i = 0; i <= AX_MAXCLI; i++) if (ax_cli[i].fd <= 0) { ax_cli[i] = (AxCli){ fd, 0, armGetSystemTick() }; return; } }
 +static void ax_cli_touch(int fd) { AxCli* c = ax_cli_get(fd); if (c) c->last = armGetSystemTick(); }
 +static int ax_cli_count(void) { int n = 0; for (int i = 0; i <= AX_MAXCLI; i++) if (ax_cli[i].fd > 0) n++; return n; }
-+static int ax_cli_oldest(int except) { int fd = -1; u64 t = ~0ull; for (int i = 0; i <= AX_MAXCLI; i++) if (ax_cli[i].fd > 0 && ax_cli[i].fd != except && ax_cli[i].last < t) { t = ax_cli[i].last; fd = ax_cli[i].fd; } return fd; }
++static int ax_cli_oldest_f(int except, int unauthed_only, u64 min_idle_ms) {
++    int fd = -1; u64 t = ~0ull;
++    for (int i = 0; i <= AX_MAXCLI; i++) {
++        AxCli* c = &ax_cli[i];
++        if (c->fd <= 0 || c->fd == except || (unauthed_only && c->authed)) continue;
++        if (min_idle_ms && armTicksToNs(armGetSystemTick() - c->last) / 1000000ull < min_idle_ms) continue;
++        if (c->last < t) { t = c->last; fd = c->fd; }
++    }
++    return fd;
++}
++// 0.6.3: who makes room when a client connects over the cap. Without a token: the least recently active client. With a
++// token: an unauthenticated one first, then an authenticated one idle for 30 s, else the new client itself.
++static int ax_cli_victim(int newfd) {
++    if (!ax_token_len) return ax_cli_oldest_f(newfd, 0, 0);
++    int fd = ax_cli_oldest_f(newfd, 1, 0); if (fd > 0) return fd;
++    fd = ax_cli_oldest_f(newfd, 0, 30000); if (fd > 0) return fd;
++    return newfd;
++}
 +static void ax_release_inputs(void) {   // a client that held buttons went away: never leave a button held
 +    if (!bControllerIsInitialised) return;
 +    controllerState.buttons = 0;
@@ -510,6 +584,16 @@ index 0000000..74fdb32
 +    }
 +    FsDirEntryType t;
 +    ax_mem_allowed = R_SUCCEEDED(fsFsGetEntryType(fs, AX_DIR "/allow_memory", &t)) && t == FsDirEntryType_File;
++    // 0.6.3: a protected filePut was cut between "file -> file.bak" and "tmp -> file": put the old file back
++    if (R_SUCCEEDED(fsFsOpenFile(fs, AX_DIR "/put_journal", FsOpenMode_Read, &f))) {
++        char jp[FS_MAX_PATH], bak[FS_MAX_PATH]; memset(jp, 0, sizeof jp); got = 0;
++        fsFileRead(&f, 0, jp, sizeof jp - 8, FsReadOption_None, &got); fsFileClose(&f);
++        if (got > 1 && jp[0] == '/') {
++            snprintf(bak, sizeof bak, "%s.bak", jp);
++            if (R_FAILED(fsFsGetEntryType(fs, jp, &t)) && R_SUCCEEDED(fsFsGetEntryType(fs, bak, &t))) fsFsRenameFile(fs, bak, jp);
++        }
++        fsFsDeleteFile(fs, AX_DIR "/put_journal");
++    }
 +}
 +static int ax_is_mem_cmd(const char* c) {
 +    return !strncmp(c, "peek", 4) || !strncmp(c, "poke", 4) || !strncmp(c, "pointer", 7) || !strncmp(c, "freeze", 6) || !strcmp(c, "unFreeze");
@@ -651,8 +735,18 @@ index 0000000..74fdb32
 +        int s = socket(AF_INET, SOCK_STREAM, 0); if (s < 0) { printf("ERR socket errno=%d\n", errno); return 1; }
 +        struct timeval tv = { 3, 0 }; setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 +        u64 t0 = armGetSystemTick();
-+        if (connect(s, (struct sockaddr*)&a, sizeof a) != 0) { int e = errno; close(s); printf("ERR connect errno=%d ms=%llu\n", e, (unsigned long long)(ax_us(t0) / 1000)); return 1; }
++        // 0.6.3: non-blocking connect + 3 s poll (a blocking connect to a silent address held the loop ~75 s)
++        int fl = fcntl(s, F_GETFL, 0); fcntl(s, F_SETFL, fl | O_NONBLOCK);
++        int cr = connect(s, (struct sockaddr*)&a, sizeof a), e = cr ? errno : 0;
++        if (cr && (e == EINPROGRESS || e == EAGAIN)) {
++            struct pollfd pf = { .fd = s, .events = POLLOUT, .revents = 0 };
++            int pr = poll(&pf, 1, 3000); socklen_t sl = sizeof e; e = 0;
++            if (pr <= 0) e = ETIMEDOUT; else getsockopt(s, SOL_SOCKET, SO_ERROR, &e, &sl);
++        }
++        if (e) { close(s); printf("ERR connect errno=%d ms=%llu\n", e, (unsigned long long)(ax_us(t0) / 1000)); return 1; }
++        fcntl(s, F_SETFL, fl);
 +        char line[96]; int n = snprintf(line, sizeof line, "nx-autodev netTest %s\n", argc > 3 ? argv[3] : "-");
++        if (n < 0) n = 0; if (n >= (int)sizeof line) n = (int)sizeof line - 1;   // 0.6.3: snprintf returns the untruncated length
 +        int sent = send(s, line, n, 0); close(s);
 +        printf("OK connected ms=%llu sent=%d\n", (unsigned long long)(ax_us(t0) / 1000), sent);
 +        return 1;
@@ -889,7 +983,8 @@ index 0000000..74fdb32
 +        // 0.5.1: a bad / protected path is answered before the payload and the connection is closed (the client stops
 +        // sending), instead of receiving and discarding the whole file first.
 +        if (!ax_path(argv[1], p, sizeof p)) { printf("ERR bad path (connection closed)\n"); g_drop_client = 1; return 1; }
-+        if (ax_protected(argv[1]) && argc != 4) { printf("ERR protected path (add force) (connection closed)\n"); g_drop_client = 1; return 1; }
++        int prot = ax_protected(argv[1]);
++        if (prot && argc != 4) { printf("ERR protected path (add force) (connection closed)\n"); g_drop_client = 1; return 1; }
 +        u64 t0 = armGetSystemTick();
 +        FsFileSystem* fs = ax_fs();
 +        char fsp_tmp[FS_MAX_PATH], fsp[FS_MAX_PATH];
@@ -904,12 +999,20 @@ index 0000000..74fdb32
 +            snprintf(tmp, sizeof tmp, "%s.tmp", p);
 +            ax_fspath(tmp, fsp_tmp); ax_fspath(p, fsp);
 +        }
-+        u64 t_rx, t_wait, t_alloc; int thr;
-+        int r = ax_put_direct(fs, fsp_tmp, (u64)n, fs != NULL, &t_rx, &t_wait, &t_alloc, &thr);   // drains the payload even when the write fails
++        u64 t_rx, t_wait, t_alloc; int thr; u8 hash[32];
++        int r = ax_put_direct(fs, fsp_tmp, (u64)n, fs != NULL, &t_rx, &t_wait, &t_alloc, &thr, hash);
 +        if (r == 2) { printf("ERR payload incomplete (connection closed)\n"); g_drop_client = 1; return 1; }
-+        if (r == 1 || !fs) { ax_last_dir[0] = 0; printf("ERR write failed\n"); return 1; }
-+        if (ax_replace(fs, fsp_tmp, fsp)) { printf("ERR rename\n"); return 1; }
-+        printf("OK %llu total_us=%llu rx_us=%llu wait_us=%llu wr_us=%llu alloc_us=%llu thread=%d\n", n, (unsigned long long)ax_us(t0),
++        if (r == 1 || !fs) { ax_last_dir[0] = 0; printf("ERR write failed (connection closed)\n"); g_drop_client = 1; return 1; }   // 0.6.3: payload not drained
++        // 0.6.3: protected files (exefs.nsp, boot files) get a journal around the swap; ax_security_init restores a lone
++        // .bak after a power loss between the two renames.
++        if (prot) { FsFile jf; fsFsCreateDirectory(fs, AX_DIR); fsFsDeleteFile(fs, AX_DIR "/put_journal"); size_t jl = strlen(fsp);
++                    if (R_SUCCEEDED(fsFsCreateFile(fs, AX_DIR "/put_journal", jl, 0)) && R_SUCCEEDED(fsFsOpenFile(fs, AX_DIR "/put_journal", FsOpenMode_Write, &jf))) {
++                        fsFileWrite(&jf, 0, fsp, jl, FsWriteOption_Flush); fsFileClose(&jf); } }
++        int rr = ax_replace(fs, fsp_tmp, fsp);
++        if (prot) fsFsDeleteFile(fs, AX_DIR "/put_journal");
++        if (rr) { printf("ERR rename\n"); return 1; }
++        char hx[65]; for (int k = 0; k < 32; k++) snprintf(hx + 2 * k, 3, "%02x", hash[k]);
++        printf("OK %llu sha256=%s total_us=%llu rx_us=%llu wait_us=%llu wr_us=%llu alloc_us=%llu thread=%d\n", n, hx, (unsigned long long)ax_us(t0),
 +               (unsigned long long)(armTicksToNs(t_rx) / 1000), (unsigned long long)(armTicksToNs(t_wait) / 1000),
 +               (unsigned long long)(armTicksToNs(ax_wr_ticks) / 1000), (unsigned long long)(armTicksToNs(t_alloc) / 1000), thr);
 +        return 1;
@@ -1159,7 +1262,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..ab495cb 100644
+index 92e6283..b840c17 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -1186,7 +1289,7 @@ index 92e6283..ab495cb 100644
 +#define HEAP_SIZE 0x00200000
 +#define THREAD_SIZE 0x8000   /* nx-autodev: was 0x1A000 x4 (425 KB of the 2 MiB heap) for the freeze / touch / key / click threads; the key / click threads are now created on first use, the freeze thread only with allow_memory */
  #define VERSION_S "2.5"
-+#define AX_KIT_VERSION "0.6.1"   // reported by rebootCaps (kit=)
++#define AX_KIT_VERSION "0.6.3"   // reported by rebootCaps (kit=)
 +static char* g_cap_buf; static const u64 CAP_SIZE = 0x7D000;   // nx-autodev: the debug capture needs the stock 0x7D000 buffer (smaller sizes are refused with rc 0x668ce); reserved ONCE at start, before the heap fragments, never freed
  
  typedef enum {
@@ -1202,7 +1305,7 @@ index 92e6283..ab495cb 100644
      if (R_FAILED(rc))
          fatalThrow(rc);
      rc = capsscInitialize();
-@@ -114,7 +123,7 @@ void __appExit(void)
+@@ -114,15 +123,18 @@ void __appExit(void)
      viExit();
  }
  
@@ -1211,10 +1314,52 @@ index 92e6283..ab495cb 100644
  u64 freezeRate = 3;
  bool debugResultCodes = false;
  
-@@ -149,11 +158,69 @@ void makeClickSeq(char* seq)
-     mutexUnlock(&clickMutex);
+ bool echoCommands = false;
+ 
+-void makeTouch(HidTouchState* state, u64 sequentialCount, u64 holdTime, bool hold)
++// 0.6.3: these return 0 when the previous action still runs (the worker holds the mutex for the whole action; a blocking
++// mutexLock here froze the main loop until it ended, e.g. a long touchHold). The caller frees its data and answers busy.
++int makeTouch(HidTouchState* state, u64 sequentialCount, u64 holdTime, bool hold)
+ {
+-    mutexLock(&touchMutex);
++    if (!mutexTryLock(&touchMutex)) return 0;
++    if (currentTouchEvent.state == 1) { mutexUnlock(&touchMutex); return 0; }
+     memset(&currentTouchEvent, 0, sizeof currentTouchEvent);
+     currentTouchEvent.states = state;
+     currentTouchEvent.sequentialCount = sequentialCount;
+@@ -130,30 +142,94 @@ void makeTouch(HidTouchState* state, u64 sequentialCount, u64 holdTime, bool hol
+     currentTouchEvent.hold = hold;
+     currentTouchEvent.state = 1;
+     mutexUnlock(&touchMutex);
++    return 1;
  }
  
+-void makeKeys(HiddbgKeyboardAutoPilotState* states, u64 sequentialCount)
++int makeKeys(HiddbgKeyboardAutoPilotState* states, u64 sequentialCount)
+ {
+-    mutexLock(&keyMutex);
++    if (!mutexTryLock(&keyMutex)) return 0;
++    if (currentKeyEvent.state == 1) { mutexUnlock(&keyMutex); return 0; }
+     memset(&currentKeyEvent, 0, sizeof currentKeyEvent);
+     currentKeyEvent.states = states;
+     currentKeyEvent.sequentialCount = sequentialCount;
+     currentKeyEvent.state = 1;
+     mutexUnlock(&keyMutex);
++    return 1;
+ }
+ 
+-void makeClickSeq(char* seq)
++int makeClickSeq(char* seq)
+ {
+-    mutexLock(&clickMutex);
++    if (!mutexTryLock(&clickMutex)) return 0;
++    if (currentClick != NULL) { mutexUnlock(&clickMutex); return 0; }
+     currentClick = seq;
+     mutexUnlock(&clickMutex);
++    return 1;
++}
++#define AX_BUSY(what) printf("ERR busy (" what " still running)\n")
++
 +// unlock_once moved to autodev_ext.h (0.3.3: non-blocking state machine with a theme-independent screen classifier)
 +
 +#include <malloc.h>
@@ -1228,7 +1373,8 @@ index 92e6283..ab495cb 100644
 +    Result r = click ? threadCreate(t, sub_click, (void*)currentClick, NULL, THREAD_SIZE, 0x2C, -2)
 +                     : threadCreate(t, sub_key, (void*)&currentKeyEvent, NULL, THREAD_SIZE, 0x2C, -2);
 +    if (R_SUCCEEDED(r) && R_SUCCEEDED(threadStart(t))) *f = 1;
-+}
+ }
+-
  int argmain(int argc, char** argv)
  {
      if (argc == 0)
@@ -1237,10 +1383,10 @@ index 92e6283..ab495cb 100644
 +        return 0;
 +    if (ax_cmd(argc, argv))   // nx-autodev commands (screen grid, binary capture, sysinfo, SD files)
 +        return 0;
- 
++
 +    if (!strcmp(argv[0], "key") || !strcmp(argv[0], "keyMod") || !strcmp(argv[0], "keyMulti")) ax_need_thread(0);
 +    if (!strcmp(argv[0], "clickSeq")) ax_need_thread(1);
-+
+ 
 +    // nx-autodev: reboot from the sysmodule (no applet launch, so it works at any R+A launch count). Logic = reboot_core.h.
 +    //   rebootCaps                                    -> "rebootTo 1 ... kit=<version>" (identifies this build to swkit)
 +    //   rebootTo <entry> <list> [dry] [nounlock] [payload] [kipmatch=<s>] [hw=erista|mariko]   (Erista: plain spsmShutdown reboot when hekate autoboots that entry; payload = old bpc:ams route)
@@ -1281,7 +1427,34 @@ index 92e6283..ab495cb 100644
  
      //peek <address in hex or dec> <amount of bytes in hex or dec>
      if (!strcmp(argv[0], "peek"))
-@@ -562,25 +629,13 @@ int argmain(int argc, char** argv)
+@@ -339,7 +415,7 @@ int argmain(int argc, char** argv)
+             return 0;
+         }
+         strcpy(seqNew, argv[1]);
+-        makeClickSeq(seqNew);
++        if (!makeClickSeq(seqNew)) { free(seqNew); AX_BUSY("clickSeq"); }
+     }
+ 
+     if (!strcmp(argv[0], "clickCancel"))
+@@ -446,14 +522,15 @@ int argmain(int argc, char** argv)
+         if (argc != 3)
+             return 0;
+ 
++        // 0.6.3: clamped; an unbounded value froze the main loop (and every later click / unlock press)
+         if (!strcmp(argv[1], "mainLoopSleepTime")) {
+             u64 time = parseStringToInt(argv[2]);
+-            mainLoopSleepTime = time;
++            mainLoopSleepTime = time > 1000 ? 1000 : time;
+         }
+ 
+         if (!strcmp(argv[1], "buttonClickSleepTime")) {
+             u64 time = parseStringToInt(argv[2]);
+-            buttonClickSleepTime = time;
++            buttonClickSleepTime = time > 5000 ? 5000 : time;
+         }
+ 
+         if (!strcmp(argv[1], "echoCommands")) {
+@@ -562,25 +639,13 @@ int argmain(int argc, char** argv)
          printf("%d\n", isRunning);
      }
  
@@ -1313,7 +1486,132 @@ index 92e6283..ab495cb 100644
      }
  
      if (!strcmp(argv[0], "getVersion")) {
-@@ -978,6 +1033,24 @@ void del_from_pfds(struct pollfd pfds[], int i, int* fd_count)
+@@ -786,7 +851,9 @@ int argmain(int argc, char** argv)
+             return 0;
+ 
+         u32 count = (argc - 1) / 2;
++        if (count > 64) { printf("ERR at most 64 points\n"); return 0; }
+         HidTouchState* state = calloc(count, sizeof(HidTouchState));
++        if (!state) { printf("ERR out of memory\n"); return 0; }
+         u32 i, j = 0;
+         for (i = 0; i < count; ++i)
+         {
+@@ -795,7 +862,7 @@ int argmain(int argc, char** argv)
+             state[i].y = (u32)parseStringToInt(argv[++j]);
+         }
+ 
+-        makeTouch(state, count, pollRate * 1e+6L, false);
++        if (!makeTouch(state, count, pollRate * 1e+6L, false)) { free(state); AX_BUSY("touch"); }
+     }
+ 
+     //touchHold <x in the range 0-1280> <y in the range 0-720> <time in milliseconds (must be at least 15ms)>. Functions in its own thread, but will not allow the call again while running. pollRate + holdtime
+@@ -804,11 +871,13 @@ int argmain(int argc, char** argv)
+             return 0;
+ 
+         HidTouchState* state = calloc(1, sizeof(HidTouchState));
++        if (!state) { printf("ERR out of memory\n"); return 0; }
+         state->diameter_x = state->diameter_y = fingerDiameter;
+         state->x = (u32)parseStringToInt(argv[1]);
+         state->y = (u32)parseStringToInt(argv[2]);
+         u64 time = parseStringToInt(argv[3]);
+-        makeTouch(state, 1, time * 1e+6L, false);
++        if (time > 60000) time = 60000;   // 0.6.3: at most 60 s (touchCancel ends it earlier)
++        if (!makeTouch(state, 1, time * 1e+6L, false)) { free(state); AX_BUSY("touch"); }
+     }
+ 
+     //touchDraw followed by arrayof: <x in the range 0-1280> <y in the range 0-720>. Array is vectors of where finger moves to, then removes the finger. Functions in its own thread, but will not allow the call again while running. (vectorcount * pollRate * 2) + pollRate
+@@ -818,7 +887,9 @@ int argmain(int argc, char** argv)
+             return 0;
+ 
+         u32 count = (argc - 1) / 2;
++        if (count > 64) { printf("ERR at most 64 points\n"); return 0; }
+         HidTouchState* state = calloc(count, sizeof(HidTouchState));
++        if (!state) { printf("ERR out of memory\n"); return 0; }
+         u32 i, j = 0;
+         for (i = 0; i < count; ++i)
+         {
+@@ -827,7 +898,7 @@ int argmain(int argc, char** argv)
+             state[i].y = (u32)parseStringToInt(argv[++j]);
+         }
+ 
+-        makeTouch(state, count, pollRate * 1e+6L * 2, true);
++        if (!makeTouch(state, count, pollRate * 1e+6L * 2, true)) { free(state); AX_BUSY("touch"); }
+     }
+ 
+     if (!strcmp(argv[0], "touchCancel"))
+@@ -842,17 +913,18 @@ int argmain(int argc, char** argv)
+ 
+         u64 count = argc - 1;
+         HiddbgKeyboardAutoPilotState* keystates = calloc(count, sizeof(HiddbgKeyboardAutoPilotState));
++        if (!keystates) { printf("ERR out of memory\n"); return 0; }
+         u64 i;
+         for (i = 0; i < count; i++)
+         {
+             u8 key = (u8)parseStringToInt(argv[i + 1]);
+             if (key < 4 || key > 231)
+                 continue;
+-            keystates[i].keys[key / 64] = 1UL << key;
++            keystates[i].keys[key / 64] = 1UL << (key % 64);   // 0.6.3: was 1UL << key (undefined for key > 63)
+             keystates[i].modifiers = 1024UL; //numlock
+         }
+ 
+-        makeKeys(keystates, count);
++        if (!makeKeys(keystates, count)) { free(keystates); AX_BUSY("key"); }
+     }
+ 
+     //keyMod followed by arrayof: <HidKeyboardKey> <HidKeyboardModifier>(without the bitfield shift) to be pressed in sequential order
+@@ -863,17 +935,19 @@ int argmain(int argc, char** argv)
+ 
+         u32 count = (argc - 1) / 2;
+         HiddbgKeyboardAutoPilotState* keystates = calloc(count, sizeof(HiddbgKeyboardAutoPilotState));
++        if (!keystates) { printf("ERR out of memory\n"); return 0; }
+         u64 i, j = 0;
+         for (i = 0; i < count; i++)
+         {
+             u8 key = (u8)parseStringToInt(argv[++j]);
++            u8 mod = (u8)parseStringToInt(argv[++j]);   // 0.6.3: read even when the key is skipped (pairs stayed misaligned)
+             if (key < 4 || key > 231)
+                 continue;
+-            keystates[i].keys[key / 64] = 1UL << key;
+-            keystates[i].modifiers = BIT((u8)parseStringToInt(argv[++j]));
++            keystates[i].keys[key / 64] = 1UL << (key % 64);
++            keystates[i].modifiers = BIT(mod % 64);
+         }
+ 
+-        makeKeys(keystates, count);
++        if (!makeKeys(keystates, count)) { free(keystates); AX_BUSY("key"); }
+     }
+ 
+     //keyMulti followed by arrayof: <HidKeyboardKey> to be pressed at the same time.
+@@ -884,16 +958,17 @@ int argmain(int argc, char** argv)
+ 
+         u64 count = argc - 1;
+         HiddbgKeyboardAutoPilotState* keystate = calloc(1, sizeof(HiddbgKeyboardAutoPilotState));
++        if (!keystate) { printf("ERR out of memory\n"); return 0; }
+         u64 i;
+         for (i = 0; i < count; i++)
+         {
+             u8 key = (u8)parseStringToInt(argv[i + 1]);
+             if (key < 4 || key > 231)
+                 continue;
+-            keystate[0].keys[key / 64] |= 1UL << key;
++            keystate[0].keys[key / 64] |= 1UL << (key % 64);
+         }
+ 
+-        makeKeys(keystate, 1);
++        if (!makeKeys(keystate, 1)) { free(keystate); AX_BUSY("key"); }
+     }
+ 
+     //turns off the screen (display)
+@@ -967,6 +1042,7 @@ void add_to_pfds(struct pollfd* pfds[], int newfd, int* fd_count, int* fd_size)
+ 
+     (*pfds)[*fd_count].fd = newfd;
+     (*pfds)[*fd_count].events = POLLIN;
++    (*pfds)[*fd_count].revents = 0;   // 0.6.3: the slot kept the previous client's revents (a new client was dropped at once)
+ 
+     (*fd_count)++;
+ }
+@@ -978,6 +1054,24 @@ void del_from_pfds(struct pollfd pfds[], int i, int* fd_count)
      (*fd_count)--;
  }
  
@@ -1338,7 +1636,7 @@ index 92e6283..ab495cb 100644
  int main()
  {
      char* linebuf = malloc(sizeof(char) * MAX_LINE_LENGTH);
-@@ -999,9 +1072,11 @@ int main()
+@@ -999,9 +1093,11 @@ int main()
  
      initFreezes();
  
@@ -1352,7 +1650,7 @@ index 92e6283..ab495cb 100644
      if (R_SUCCEEDED(rc))
          rc = threadStart(&freezeThread);
  
-@@ -1011,26 +1086,28 @@ int main()
+@@ -1011,26 +1107,28 @@ int main()
      if (R_SUCCEEDED(rc))
          rc = threadStart(&touchThread);
  
@@ -1391,7 +1689,7 @@ index 92e6283..ab495cb 100644
              if (pfds[i].revents & POLLIN)
              {
                  if (pfds[i].fd == listenfd)
-@@ -1038,7 +1115,20 @@ int main()
+@@ -1038,7 +1136,21 @@ int main()
                      newfd = accept(listenfd, (struct sockaddr*)&client, (socklen_t*)&c);
                      if (newfd != -1)
                      {
@@ -1401,18 +1699,19 @@ index 92e6283..ab495cb 100644
 +                        { int one = 1; setsockopt(newfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one); }   // 0.3.3: small replies leave at once
                          add_to_pfds(&pfds, newfd, &fd_count, &fd_size);
 +                        ax_cli_add(newfd);
-+                        if (ax_cli_count() > AX_MAXCLI) {   // 0.3.3: client cap; the least recently active client makes room
-+                            int j = pfd_index(pfds, fd_count, ax_cli_oldest(newfd));
++                        if (ax_cli_count() > AX_MAXCLI) {   // client cap (0.6.3: with a token, unauthenticated clients go first)
++                            int j = pfd_index(pfds, fd_count, ax_cli_victim(newfd));
 +                            if (j > 0) drop_client_abort(pfds, j, &fd_count);
 +                        }
 +                    }
 +                    else if (ax_cli_count() > 0) {   // 0.3.3: out of sockets: make room instead of resetting the listener
-+                        int j = pfd_index(pfds, fd_count, ax_cli_oldest(-1));
++                        int j = pfd_index(pfds, fd_count, ax_cli_victim(-1));
 +                        if (j > 0) drop_client_abort(pfds, j, &fd_count);
++                        else svcSleepThread(100000000ll);   // nobody may be dropped: don't spin on the listener
                      }
                      else {
                          svcSleepThread(1e+9L);
-@@ -1051,33 +1141,51 @@ int main()
+@@ -1051,33 +1163,52 @@ int main()
                  }
                  else
                  {
@@ -1442,8 +1741,9 @@ index 92e6283..ab495cb 100644
 +                            if (nl_count) break;   // partial next line: the next poll wake reads it
 +                            if (!ax_recv_exact(fd, (u8*)linebuf, (u64)pk)) { drop_client(pfds, i, &fd_count); break; }
 +                            len = (int)pk;
-+                            while (linebuf[len - 1] != '\n') {
-+                                if (len >= MAX_LINE_LENGTH - 1 || recv(fd, &linebuf[len], 1, 0) <= 0) { len = -1; break; }   // overlong line / timeout -> drop
++                            u64 t_line = armGetSystemTick();   // 0.6.3: the rest of the line within 5 s in total (a byte
++                            while (linebuf[len - 1] != '\n') {   // every 4.9 s used to hold the loop for hours)
++                                if (len >= MAX_LINE_LENGTH - 1 || ax_ms(t_line) > 5000 || recv(fd, &linebuf[len], 1, 0) <= 0) { len = -1; break; }   // overlong line / timeout -> drop
 +                                len++;
 +                            }
 +                            if (len < 0) { drop_client(pfds, i, &fd_count); break; }
@@ -1463,7 +1763,7 @@ index 92e6283..ab495cb 100644
  
 -                                parseArgs(linebuf, &argmain);
 +                        g_client_fd = fd;   // filePut reads its payload from the client socket
-+                        ax_cli_touch(g_client_fd);
++                        { AxCli* cl = ax_cli_get(fd); if (cl && (cl->authed || !ax_token_len)) ax_cli_touch(fd); }   // 0.6.3: unauthenticated lines don't count as activity
 +                        ax_wd_begin(fd);
 +                        parseArgs(linebuf, &argmain);
 +                        fflush(stdout);   // reply now, not when the next line arrives
@@ -1475,34 +1775,38 @@ index 92e6283..ab495cb 100644
 -                            }
 +                        if (echoCommands) {
 +                            printf("%s\n", linebuf);
-                         }
++                        }
 +                        if (g_drop_client) {   // framing error (e.g. filePut payload not consumed): never parse payload bytes as commands
 +                            g_drop_client = 0;
 +                            fflush(stdout);
 +                            drop_client(pfds, i, &fd_count);
 +                            break;
-+                        }
+                         }
 +                        if (i >= fd_count || pfds[i].fd != fd) break;   // the command dropped / replaced this client (client cap)
                      }
                  }
              }
-@@ -1086,7 +1194,14 @@ int main()
+@@ -1086,7 +1217,18 @@ int main()
          if (fr_count == 0)
              freeze_thr_state = Idle;
          mutexUnlock(&freezeMutex);
 -        svcSleepThread(mainLoopSleepTime * 1e+6L);
 +        ax_unlock_step();   // 0.3.3: at most one capture + press every 2 s while the boot unlock is active
 +        ax_launch_poll();   // 0.5.0: application launch counter (one pm:dmnt query per second)
-+        if (armTicksToNs(armGetSystemTick() - last_reap) > 30000000000ull) {   // 0.3.3: drop clients idle for 10 min
++        if (armTicksToNs(armGetSystemTick() - last_reap) > 5000000000ull) {   // drop clients idle for 10 min (0.6.3: unauthenticated ones after 10 s when a token is set)
 +            last_reap = armGetSystemTick();
-+            for (int j = fd_count - 1; j >= 1; j--) { AxCli* cl = ax_cli_get(pfds[j].fd); if (cl && armTicksToNs(armGetSystemTick() - cl->last) / 1000000ull > AX_IDLE_MS) drop_client_abort(pfds, j, &fd_count); }
++            for (int j = fd_count - 1; j >= 1; j--) {
++                AxCli* cl = ax_cli_get(pfds[j].fd); if (!cl) continue;
++                u64 idle = armTicksToNs(armGetSystemTick() - cl->last) / 1000000ull;
++                if (idle > AX_IDLE_MS || (ax_token_len && !cl->authed && idle > 10000)) drop_client_abort(pfds, j, &fd_count);
++            }
 +        }
 +        if (mainLoopSleepTime)
 +            svcSleepThread(mainLoopSleepTime * 1e+6L);
      }
  
      if (R_SUCCEEDED(rc))
-@@ -1098,10 +1213,9 @@ int main()
+@@ -1098,10 +1240,9 @@ int main()
          threadWaitForExit(&touchThread);
          threadClose(&touchThread);
          currentKeyEvent.state = 3;
@@ -1515,21 +1819,25 @@ index 92e6283..ab495cb 100644
      }
  
      clearFreezes();
-@@ -1249,7 +1363,7 @@ void sub_click(void* arg)
+@@ -1249,7 +1390,11 @@ void sub_click(void* arg)
              clickSequence(currentClick, &clickToken);
              free(currentClick); currentClick = NULL;
              mutexUnlock(&clickMutex);
 -            printf("done\n");
-+            if (g_click_fd >= 0) send(g_click_fd, "done\n", 5, 0);   // 0.3.3: to the client that sent clickSeq (printf went to whichever client stdout pointed at)
++            // 0.3.3: to the client that sent clickSeq. 0.6.3: under freezeMutex, which the main loop holds while it serves
++            // clients, so "done" can't land inside another reply or go to a closed / reused socket.
++            mutexLock(&freezeMutex);
++            if (g_click_fd >= 0) send(g_click_fd, "done\n", 5, MSG_DONTWAIT);
++            mutexUnlock(&freezeMutex);
          }
  
          clickToken = 0;
 diff --git a/sys-botbase/source/reboot_core.h b/sys-botbase/source/reboot_core.h
 new file mode 100644
-index 0000000..da1e8e0
+index 0000000..cfd659f
 --- /dev/null
 +++ b/sys-botbase/source/reboot_core.h
-@@ -0,0 +1,375 @@
+@@ -0,0 +1,362 @@
 +// reboot_core.h - reboot logic of the custom sys-botbase build
 +// ("rebootTo" command, no applet launch needed). Nothing on the SD is modified except the
 +// optional sdmc:/config/nx-autodev/unlock_once flag. Caller must have fsdevMountSdmc()'d. Formats follow hekate's public source (boot config ini, RTC reboot reason).
@@ -1615,19 +1923,6 @@ index 0000000..da1e8e0
 +    printf("[reboot] ini/ entries above = autoboot_list 1 (list=1); numbering order is an assumption, confirm on the device\n");
 +}
 +// Guard: the entry must be a kip entry (kip1= line containing `match`). Returns 1 = ok. On refusal prints why.
-+static int kip_guard(int list, int entry, const char* match, int require_kip) {
-+    Sel s; memset(&s, 0, sizeof s);
-+    walk_list(list, entry, match, &s, 0);
-+    if (!s.found) { printf("[reboot] GUARD: entry %d (list %d) not found in the hekate ini, refusing\n", entry, list); return 0; }
-+    if (!s.has_kip && !require_kip) { printf("[reboot] GUARD ok: entry %d [%s] uses no kip (not required on this console)\n", entry, s.name); return 1; }
-+    if (!s.kip_ok) {
-+        if (s.has_kip) printf("[reboot] GUARD: entry %d [%s] has kip1= lines but none contains \"%s\" (first: %s), refusing\n", entry, s.name, match, s.kipline);
-+        else printf("[reboot] GUARD: entry %d [%s] has no kip1= line (no OC kip), refusing\n", entry, s.name);
-+        return 0;
-+    }
-+    printf("[reboot] GUARD ok: entry %d [%s] loads kip: %s\n", entry, s.name, s.kipline);
-+    return 1;
-+}
 +
 +// ---------------------------------------------------------------- 0.4.2 planner: NAND mode, reboot chain
 +static int emummc_ini_enabled(void) {   // sdmc:/emummc/emummc.ini [emummc] enabled=<n>: what hekate / fusee boot when an entry does not force it
@@ -1800,13 +2095,13 @@ index 0000000..da1e8e0
 +// (the caller should wait; the console did not reboot). hw: "erista" / "mariko" / NULL = detect. entry 0 = plain reboot into hekate's autoboot entry.
 +// allow_payload: Erista only, entry differs from hekate's autoboot: use the (known-hanging) bpc:ams payload route instead of refusing.
 +static int reboot_run(int entry, int list, const char* kmatch, int dry, const char* hw, int nounlock, int allow_payload, int nandany, int chainok) {
-+    bool erista;
-+    if (hw && *hw) erista = !strcmp(hw, "erista");
-+    else {
-+        int ok; erista = detect_erista(&ok);
-+        if (!ok) { printf("[reboot] hardware type unreadable, aborting (no reboot)\n"); return 0; }
++    // 0.6.3: detection first; the client's hw= is only a fallback (hw=mariko on an Erista skipped the chain guard)
++    int hw_ok; bool erista = detect_erista(&hw_ok);
++    if (hw_ok) {
 +        printf("[reboot] hardware: %s\n", erista ? "Erista (T210)" : "Mariko (T210B01)");
-+    }
++        if (hw && *hw && (strcmp(hw, "erista") == 0) != erista) printf("[reboot] note: hw=%s ignored\n", hw);
++    } else if (hw && *hw) { erista = !strcmp(hw, "erista"); printf("[reboot] hardware unreadable, using hw=%s\n", hw); }
++    else { printf("[reboot] hardware type unreadable, aborting (no reboot)\n"); return 0; }
 +    printf("[reboot] plan: entry=%d list=%d %s%s\n", entry, list, erista ? "erista" : "mariko", dry ? " DRY" : "");
 +    // 0.4.2: entry 0 = 'boot the way it booted': hekate's autoboot entry (or Atmosphere directly from a non-hekate reboot payload).
 +    int ab = 0, abl = 0, has_ab = hekate_autoboot(&ab, &abl) && ab > 0;
