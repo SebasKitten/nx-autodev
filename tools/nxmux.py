@@ -6,17 +6,28 @@ server per PC can receive app output. With two consoles (one agent session each)
 the output is lost or lands in the wrong log. nxmux owns 28771 once and routes each console's stream by its source
 IP to the log file that console's current run registered.
 
-Registration (done by `swkit run`): write <dir>/<console_ip>.target containing the absolute log path, then upload
-with `nxlink -s` (the upload needs -s; nxlink's own server then fails to bind, which is expected). On connect from
-that IP the stream is appended to that path; on disconnect nxmux writes <dir>/<console_ip>.closed (same path as
-content). A newer connection from the same IP replaces the older one. Unregistered streams go to <ip>.unregistered.txt.
+Registration (any launcher; `swkit run` / `swkit mux register` do the same):
+  <dir>/<console_ip>.target  the absolute log path (UTF-8, a BOM is fine). Written before the upload, which uses
+                             `nxlink -s` (the upload needs -s; nxlink's own server then fails to bind, as expected).
+  <dir>/<console_ip>.lease   optional: expiry as Unix time in seconds (e.g. "1764640000.0"). Rewrite it to refresh.
+On connect from that IP the stream is appended to the .target path; on disconnect nxmux writes <dir>/<console_ip>.closed
+(same path as content). A newer connection from the same IP replaces the older one. Unregistered streams go to
+<ip>.unregistered.txt (capped). Unregister = delete both files.
 
-Control (loopback only, first line of a connection): "NXMUX?" -> "NXMUX 1 pid=<pid>"; "NXMUX STOP" -> exits;
-"NXMUX STOPIDLE" -> exits only when no console stream is open and no run is registered (*.target): "STOPPING" | "BUSY".
+Lifetime: with --auto-stop GRACE the mux exits by itself once, for GRACE seconds, no console stream was open and no
+registration was live. Live = .lease not expired; a .target without .lease counts for --legacy-ttl s (default 900)
+after it was last written. So a crashed launcher holds the mux at most until its lease expires. The reason (which
+registrations expired) goes to stdout and mux.log. Without --auto-stop it exits after --idle-exit s without a console
+stream (0 = never).
 
-Run: python nxmux.py --dir DIR [--port 28771] [--idle-exit 3600]. Exits 2 at once if the port is already bound.
-swkit starts it by itself; it exits after --idle-exit seconds without a console connection.
-Python 3.8+, standard library only.
+Control (loopback only, first line of a connection):
+  "NXMUX?"         -> "NXMUX 1 pid=<pid> auto_stop=<s> idle_exit=<s> dir=<absolute dir>"
+  "NXMUX STOP"     -> exits
+  "NXMUX STAY [S]" -> stay-up mode from now on: auto-stop off, idle exit S s (default 0 = never) -> "OK"
+  "NXMUX STOPIDLE" -> exits only when no stream is open and no registration is live: "STOPPING" | "BUSY"
+
+Run: python nxmux.py --dir DIR [--port 28771] [--idle-exit 3600] [--auto-stop GRACE] [--legacy-ttl 900].
+Exits 2 at once if the port is already bound. Python 3.8+, standard library only.
 """
 import argparse
 import os
@@ -33,8 +44,11 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", required=True)
     ap.add_argument("--port", type=int, default=PORT)
-    ap.add_argument("--idle-exit", type=int, default=3600, help="exit after this many s without a console stream (0 = never)")
+    ap.add_argument("--idle-exit", type=float, default=3600, help="exit after this many s without a console stream (0 = never)")
+    ap.add_argument("--auto-stop", type=float, default=0, help="exit after GRACE s without a stream or a live registration (0 = off)")
+    ap.add_argument("--legacy-ttl", type=float, default=900, help="a .target without .lease counts as live this long after its last write")
     a = ap.parse_args(argv)
+    a.dir = os.path.abspath(a.dir)
     os.makedirs(a.dir, exist_ok=True)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):    # Windows: no second listener may share the port
@@ -56,10 +70,44 @@ def main(argv=None):
             logf.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
             logf.flush()
 
-    mlog("listening on %d (pid %d)" % (a.port, os.getpid()))
+    mlog("listening on %d (pid %d) dir=%s auto_stop=%g idle_exit=%g" % (a.port, os.getpid(), a.dir, a.auto_stop, a.idle_exit))
     active = {}           # ip -> socket
     last = [time.time()]
     stop = threading.Event()
+
+    def registrations():
+        """-> (live, expired): lists of "ip (reason)" for every <ip>.target in the folder."""
+        live, expired, now = [], [], time.time()
+        try:
+            names = os.listdir(a.dir)
+        except OSError:
+            return live, expired
+        for n in names:
+            if not n.endswith(".target"):
+                continue
+            ip = n[:-len(".target")]
+            lease = os.path.join(a.dir, ip + ".lease")
+            try:
+                with open(lease, encoding="utf-8-sig") as f:
+                    exp = float(f.read().strip() or 0)
+                (live if now < exp else expired).append("%s (lease %s)" % (ip, "%ds left" % (exp - now) if now < exp
+                                                                            else "expired %ds ago" % (now - exp)))
+                continue
+            except (OSError, ValueError):
+                pass
+            try:
+                age = now - os.path.getmtime(os.path.join(a.dir, n))
+            except OSError:
+                continue
+            (live if age < a.legacy_ttl else expired).append("%s (no lease, written %ds ago)" % (ip, age))
+        return live, expired
+
+    def say(msg):   # stdout + mux.log
+        mlog(msg)
+        try:
+            print("nxmux: " + msg, flush=True)
+        except (OSError, ValueError):
+            pass
 
     def target_for(ip):
         p = os.path.join(a.dir, ip + ".target")
@@ -152,14 +200,28 @@ def main(argv=None):
                 first = b""
             if first.startswith(b"NXMUX?"):
                 try:
-                    conn.sendall(b"NXMUX 1 pid=%d\n" % os.getpid())
+                    conn.sendall(("NXMUX 1 pid=%d auto_stop=%g idle_exit=%g dir=%s\n"
+                                  % (os.getpid(), a.auto_stop, a.idle_exit, a.dir)).encode("utf-8"))
                 finally:
                     conn.close()
                 return
-            if first.startswith(b"NXMUX STOPIDLE"):   # 0.6.3: sent by swkit after a run that started this mux
+            if first.startswith(b"NXMUX STAY"):
+                parts = first.split()
+                try:
+                    a.idle_exit = float(parts[2]) if len(parts) > 2 else 0.0
+                except ValueError:
+                    a.idle_exit = 0.0
+                a.auto_stop = 0.0
+                say("stay-up mode: auto-stop off, idle_exit=%g" % a.idle_exit)
+                try:
+                    conn.sendall(b"OK\n")
+                finally:
+                    conn.close()
+                return
+            if first.startswith(b"NXMUX STOPIDLE"):
                 with lock:
                     busy = bool(active)
-                busy = busy or any(f.endswith(".target") for f in os.listdir(a.dir))
+                busy = busy or bool(registrations()[0])
                 try:
                     conn.sendall(b"BUSY\n" if busy else b"STOPPING\n")
                 finally:
@@ -176,14 +238,27 @@ def main(argv=None):
         last[0] = time.time()
         serve(conn, ip, first)
 
+    quiet = [None]   # since when nothing kept an auto-stop mux alive
     while not stop.is_set():
         try:
             conn, addr = srv.accept()
         except socket.timeout:
             with lock:
                 idle = not active
+            if a.auto_stop:
+                live, expired = registrations() if idle else ([], [])
+                if not idle or live:
+                    quiet[0] = None
+                    continue
+                if quiet[0] is None:
+                    quiet[0] = max(time.time(), last[0])
+                if time.time() - quiet[0] >= a.auto_stop:
+                    say("auto-stop: no console stream and no live registration for %gs; %s"
+                        % (a.auto_stop, ("expired: " + ", ".join(expired)) if expired else "no registrations left"))
+                    break
+                continue
             if a.idle_exit and idle and time.time() - last[0] > a.idle_exit:
-                mlog("idle exit")
+                say("idle exit after %gs without a console stream" % a.idle_exit)
                 break
             continue
         except OSError as e:

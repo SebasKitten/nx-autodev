@@ -27,7 +27,7 @@ import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.6.4"
+VERSION = "0.6.5"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
@@ -1648,23 +1648,59 @@ def mux_ping(port=None, timeout=1.0):
         with socket.create_connection(("127.0.0.1", port or mux_port()), timeout=timeout) as s:
             s.sendall(b"NXMUX?\n")
             s.settimeout(timeout)
-            r = s.recv(64).decode("ascii", "replace").strip()
+            b = b""
+            while not b.endswith(b"\n") and len(b) < 8192:   # 0.6.5: the reply carries the state folder path
+                d = s.recv(4096)
+                if not d:
+                    break
+                b += d
+            r = b.decode("utf-8", "replace").strip()
             return r if r.startswith("NXMUX") else None
     except OSError:
         return None
 
 
-def ensure_mux(auto=True):
-    """Make sure the PC-wide stdio mux runs. Returns (True, info) or (False, reason).
-    auto: started for a run / doctor -> marked, and release_mux() stops it once no run uses it (0.6.3: it used to stay up
-    for an hour and block other tools on TCP 28771). `swkit mux start` (auto=False) keeps it running until idle-exit."""
-    port = mux_port()
-    marker = mux_dir() / "autostarted"
+MUX_GRACE = 60   # an auto-started mux exits this long after its last stream / live registration
+
+
+def mux_info(port=None):
+    """Parsed NXMUX? reply ({"pid", "auto_stop", "idle_exit", "dir", "raw"}) or None. dir is None for an nxmux < 0.6.5."""
     r = mux_ping(port)
-    if r:
+    if not r:
+        return None
+    head, _, d = r.partition(" dir=")
+    info = parse_kv(head)
+    info.update(raw=r, dir=d.strip() or None)
+    return info
+
+
+def _same_dir(a, b) -> bool:
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+
+def _mux_ctl(line: str, port=None) -> str:
+    with socket.create_connection(("127.0.0.1", port or mux_port()), timeout=2) as s:
+        s.sendall(line.encode("ascii") + b"\n")
+        s.settimeout(2)
+        return s.recv(64).decode("ascii", "replace").strip()
+
+
+def ensure_mux(auto=True, idle_exit=None):
+    """Make sure the PC-wide stdio mux runs. Returns (True, info) or (False, reason).
+    auto: started for a run / doctor / `mux register`: the mux exits by itself MUX_GRACE s after its last console stream
+    and live registration (0.6.5). auto=False (`swkit mux start`): stay-up mode, exits after idle_exit s without a stream
+    (default 3600, 0 = never); an already running auto-stop mux is switched to stay-up mode.
+    A mux that reads another state folder is reported, never doubled (it would not see this swkit's registrations)."""
+    port = mux_port()
+    info = mux_info(port)
+    if info:
+        if info["dir"] and not _same_dir(info["dir"], mux_dir()):
+            return False, (f"an nx-autodev mux already runs on TCP {port} with another state folder ({info['dir']}; "
+                           f"this swkit uses {mux_dir()}): set SWITCH_KIT_STATE to match it, or stop that mux")
         if not auto:
-            marker.unlink(missing_ok=True)
-        return True, r
+            _mux_ctl(f"NXMUX STAY {3600 if idle_exit is None else idle_exit:g}", port)
+            info = mux_info(port) or info
+        return True, info["raw"]
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -1673,11 +1709,12 @@ def ensure_mux(auto=True):
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         probe.bind(("0.0.0.0", port))
     except OSError:
-        return False, f"TCP {port} is held by another program (an old-style `nxlink -s`?); app stdio will not be captured"
+        return False, f"TCP {port} is held by another program (an old-style `nxlink -s`, another listener?); app stdio will not be captured"
     finally:
         probe.close()
     cmd = [sys.executable, "-I", str(Path(__file__).resolve().with_name("nxmux.py")), "--dir", str(mux_dir()),
            "--port", str(port)]
+    cmd += ["--auto-stop", str(MUX_GRACE)] if auto else ["--idle-exit", f"{3600 if idle_exit is None else idle_exit:g}"]
     kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
     if os.name == "nt":
         kw["creationflags"] = 0x08000000 | 0x00000200   # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
@@ -1688,36 +1725,61 @@ def ensure_mux(auto=True):
         time.sleep(0.1)
         r = mux_ping(port, 0.5)
         if r:
-            if auto:
-                marker.write_text(r, encoding="utf-8")
-            else:
-                marker.unlink(missing_ok=True)
             return True, r
     return False, "nxmux did not start (see mux.log in the state folder)"
 
 
-def release_mux():
-    """After a run / doctor: stop the mux if swkit started it for a run and nothing uses it any more (another run that
-    is still registered, or an open console stream, keeps it up; the mux itself checks, so a run starting meanwhile is
-    safe). Returns True when it stopped."""
-    marker = mux_dir() / "autostarted"
-    if not marker.exists():
-        return False
+def mux_register(ip: str, log, ttl: float):
+    """Route the console's next stdio stream to log, keeping an auto-stop mux alive for ttl s (lease first, then target,
+    so a target never appears without its lease)."""
+    d = mux_dir()
+    (d / f"{ip}.lease").write_text(f"{time.time() + ttl:.1f}", encoding="utf-8")
+    (d / f"{ip}.closed").unlink(missing_ok=True)
+    (d / f"{ip}.target").write_text(str(log), encoding="utf-8")
+
+
+def mux_unregister(ip: str, log=None) -> bool:
+    """Remove the registration (only if it still points at log, when given: a later run may have re-registered)."""
+    d = mux_dir()
+    t = d / f"{ip}.target"
     try:
-        with socket.create_connection(("127.0.0.1", mux_port()), timeout=2) as s:
-            s.sendall(b"NXMUX STOPIDLE\n")
-            s.settimeout(2)
-            r = s.recv(32).decode("ascii", "replace").strip()
+        if log is not None and t.read_text(encoding="utf-8-sig").strip() != str(log):
+            return False
+        t.unlink()
     except OSError:
-        marker.unlink(missing_ok=True)   # not running any more
         return False
-    if r == "STOPPING":
-        marker.unlink(missing_ok=True)
-        return True
-    return False
+    (d / f"{ip}.lease").unlink(missing_ok=True)
+    return True
+
+
+def mux_registrations() -> dict:
+    d, now, out = mux_dir(), time.time(), {}
+    for f in sorted(d.glob("*.target")):
+        ip = f.name[:-len(".target")]
+        r = {"log": f.read_text(encoding="utf-8-sig").strip(), "closed": (d / f"{ip}.closed").exists()}
+        try:
+            r["lease_s"] = round(float((d / f"{ip}.lease").read_text(encoding="utf-8-sig").strip()) - now)
+        except (OSError, ValueError):
+            r["lease_s"] = None   # legacy registration: live for 15 min after its last write
+        out[ip] = r
+    return out
+
+
+def _mux_ip(args) -> str:
+    if args.ip:
+        return args.ip
+    try:
+        cfg = resolve_console(args)
+    except SwkitError:
+        cfg = {}
+    if not cfg.get("host"):
+        raise SwkitError("mux register / refresh / unregister need --console NAME, --host IP or --ip IP", EXIT_USAGE)
+    return socket.gethostbyname(cfg["host"])
 
 
 def cmd_mux(cfg, args):
+    """status | start | stop | register | refresh | unregister. register/refresh/unregister are for launchers that upload
+    with plain `nxlink -s` themselves (CI, other test runners): same files as `swkit run` writes (see tools/nxmux.py)."""
     port = mux_port()
     if args.action == "stop":
         if not mux_ping(port):
@@ -1730,17 +1792,32 @@ def cmd_mux(cfg, args):
                 return {"ok": True, "running": False, "stopped": True}
         raise SwkitError("nxmux still answers after STOP", EXIT_ERR)
     if args.action == "start":
-        ok, info = ensure_mux(auto=False)
+        ok, info = ensure_mux(auto=False, idle_exit=args.idle_exit)
         if not ok:
             raise SwkitError(info, EXIT_ERR)
-    d = mux_dir()
-    regs = {}
-    for f in sorted(d.glob("*.target")):
-        ip = f.name[:-len(".target")]
-        closed = d / f"{ip}.closed"
-        regs[ip] = {"log": f.read_text(encoding="utf-8-sig").strip(), "closed": closed.exists()}
-    r = mux_ping(port)
-    return {"ok": True, "running": bool(r), "info": r, "port": port, "dir": str(d), "registered": regs}
+    if args.action in ("register", "refresh", "unregister"):
+        ip = _mux_ip(args)
+        if args.action == "unregister":
+            return {"ok": True, "ip": ip, "unregistered": mux_unregister(ip, args.log)}
+        if args.action == "refresh":
+            if not (mux_dir() / f"{ip}.target").exists():
+                raise SwkitError(f"{ip} is not registered (mux register first)", EXIT_ERR)
+            (mux_dir() / f"{ip}.lease").write_text(f"{time.time() + args.ttl:.1f}", encoding="utf-8")
+            return {"ok": True, "ip": ip, "lease_s": args.ttl}
+        if not args.log:
+            raise SwkitError("mux register needs --log FILE (where this console's stdio goes)", EXIT_USAGE)
+        ok, info = ensure_mux(auto=True)   # a mux on another state folder is reported, never doubled
+        if not ok:
+            raise SwkitError(info, EXIT_REFUSED if "state folder" in info else EXIT_ERR)
+        log_path = Path(args.log).resolve()
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        mux_register(ip, log_path, args.ttl)
+        return {"ok": True, "ip": ip, "log": str(log_path), "lease_s": args.ttl, "mux": info,
+                "note": "upload with `nxlink -a <console> -s app.nro` now; refresh before the lease ends if the gap is longer"}
+    info = mux_info(port)
+    return {"ok": True, "running": bool(info), "info": info["raw"] if info else None, "port": port, "dir": str(mux_dir()),
+            "mux_dir": info.get("dir") if info else None, "auto_stop": float(info.get("auto_stop", 0)) if info else None,
+            "registered": mux_registrations()}
 
 
 def dismiss_error(c):
@@ -1857,9 +1934,7 @@ def cmd_run(cfg, args):
                 ip = socket.gethostbyname(cfg["host"])
                 target, closed = mux_dir() / f"{ip}.target", mux_dir() / f"{ip}.closed"
                 logf.write_bytes(b"")
-                if closed.exists():
-                    closed.unlink()
-                target.write_text(str(logf.resolve()), encoding="utf-8")
+                mux_register(ip, logf.resolve(), args.timeout + 120)   # lease: a crashed swkit can't hold the mux for ever
             else:
                 mux_note = info
                 log("stdio mux unavailable:", info)
@@ -1932,12 +2007,7 @@ def cmd_run(cfg, args):
         if ring:   # the last frames include the moment the app ended
             ring.stop()
         if target is not None:
-            try:   # unregister, so a later unregistered stream from this console does not land in this log
-                if target.read_text(encoding="utf-8-sig").strip() == str(logf.resolve()):
-                    target.unlink()
-            except OSError:
-                pass
-            release_mux()
+            mux_unregister(ip, logf.resolve())   # a later unregistered stream from this console must not land in this log
         text = logf.read_text(encoding="utf-8", errors="replace") if logf.exists() else ""
         nxtext = nxlog.read_text(encoding="utf-8", errors="replace")
         res = {"timed_out": timed_out, "exit": p.returncode, "s": round(time.monotonic() - t0, 1), "stdio": mode,
@@ -2661,9 +2731,7 @@ def cmd_doctor(cfg, args):
             ip = socket.gethostbyname(cfg["host"])
             logf = state_dir() / "nxmux" / f"doctor-{ip}.log"
             logf.write_bytes(b"")
-            target, closed = mux_dir() / f"{ip}.target", mux_dir() / f"{ip}.closed"
-            closed.unlink(missing_ok=True)
-            target.write_text(str(logf.resolve()), encoding="utf-8")
+            mux_register(ip, logf.resolve(), 120)
             word = f"d{int(time.time())}"
             r, got = "", False
             try:
@@ -2676,9 +2744,7 @@ def cmd_doctor(cfg, args):
                         break
                     time.sleep(0.2)
             finally:
-                if target.exists() and target.read_text(encoding="utf-8-sig").strip() == str(logf.resolve()):
-                    target.unlink()
-                release_mux()
+                mux_unregister(ip, logf.resolve())
             if got:
                 add("app output path", "ok", f"console -> {pc}:{mux_port()} reaches the PC (nxlink stdio will arrive)")
             elif r.startswith("OK"):
@@ -2961,8 +3027,12 @@ def build_parser():
     p.add_argument("--clip-always", action="store_true", help="like --clip-on-crash, but save clip.mp4 after every run")
     p.add_argument("--clip-fps", type=float, default=5.0)
     p.add_argument("--clip-seconds", type=float, default=10.0)
-    p = sp.add_parser("mux", help="PC-wide nxlink stdio listener used by `run`: status | start | stop")
-    p.add_argument("action", nargs="?", default="status", choices=("status", "start", "stop"))
+    p = sp.add_parser("mux", help="PC-wide nxlink stdio listener: status | start | stop | register | refresh | unregister")
+    p.add_argument("action", nargs="?", default="status", choices=("status", "start", "stop", "register", "refresh", "unregister"))
+    p.add_argument("--log", help="register: file that receives the console's stdio (unregister: only if it still points here)")
+    p.add_argument("--ttl", type=float, default=900, help="register / refresh: lease in s (keeps an auto-stop mux alive)")
+    p.add_argument("--ip", help="register / refresh / unregister: console IP instead of --console / --host")
+    p.add_argument("--idle-exit", type=float, default=3600, help="start: stay-up mode, exit after S s without a stream (0 = never)")
     p = sp.add_parser("perf", help="telemetry: CPU/GPU/EMC clocks, SoC/PCB temperature, battery current (no capture)")
     p.add_argument("--every", type=float, default=1.0)
     p.add_argument("--duration", type=float, default=10.0)
