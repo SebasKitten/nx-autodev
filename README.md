@@ -6,7 +6,7 @@ It presses buttons, takes screenshots, recognises what is on screen, copies file
 
 It is built for automation: every command returns one machine-readable result. You can also run commands by hand for one-off jobs (a screenshot, a button press, copying a file, a reboot), but there is no live remote-play view or gamepad-style control.
 
-**How it differs from [sys-botbase](https://github.com/olliz0r/sys-botbase)** (which it is built on): sys-botbase gives you remote buttons and screenshots. nx-autodev keeps that and adds what an unattended dev loop needs: it is stable on current firmware (HOS 22.x), about 10× faster, can read the screen itself, transfers files, starts apps and reboots back to the HOME menu on its own, and refuses unsafe actions (e.g. pressing A when it is not sure what is selected). A PC tool, `swkit`, wraps all of it.
+**How it differs from [sys-botbase](https://github.com/olliz0r/sys-botbase)** (which it is built on): sys-botbase gives you remote buttons and screenshots. nx-autodev keeps that and adds what an unattended dev loop needs: it is stable on current firmware (HOS 22.x), about 40× faster per command, can read the screen itself, transfers files, starts apps and reboots back to the HOME menu on its own, and refuses unsafe actions (e.g. pressing A when it is not sure what is selected). A PC tool, `swkit`, wraps all of it.
 
 **Quick start**
 1. Download the zip from [Releases](https://github.com/SebasKitten/nx-autodev/releases), copy its `atmosphere/` folder to the root of your SD card and reboot the Switch.
@@ -23,6 +23,28 @@ It is built for automation: every command returns one machine-readable result. Y
    python tools/swkit.py --console myswitch press B             press a button
    python tools/swkit.py --console myswitch run myapp.nro       start your homebrew app, capture its output
    ```
+
+### What it adds to stock sys-botbase
+
+| | stock sys-botbase 2.5 | nx-autodev |
+|---|:---:|:---:|
+| Buttons, sticks, touch | ✓ | ✓ |
+| Screenshot | ✓ (hex JPEG, ~150 ms) | ✓ (binary JPEG, ~35 ms) |
+| Command round trip | ~100 ms | ~2.5 ms |
+| Stable on HOS 22.x next to other sysmodules | ✗ (crashed `am` at boot) | ✓ (2 MiB heap) |
+| Knows what is on screen (HOME + selected tile, hbmenu, dialogs, crash dialog, lock screens, profile picker; both themes) | ✗ | ✓ |
+| Screen recordings (MP4) | ✗ | ✓ ~30 fps, ~2 % frame-time cost (~1 % at 10 fps) |
+| SD files: list / download / upload / sync / delete, any size, SHA-256 checked | ✗ | ✓ (1.3 GB: up 14 MB/s, down 23 MB/s) |
+| Follow an app's log file on the SD card | ✗ | ✓ `tail -f` |
+| Start your NRO and capture its output | ✗ | ✓ (HOME → hbmenu → nxlink, verified on the console) |
+| Crash reports fetched + symbolized (function, file:line) | ✗ | ✓ |
+| Remote reboot back to HOME, with NAND / payload / kip guards | ✗ | ✓ (~35 s, passes Screen Lock by itself) |
+| Telemetry: clocks, temperatures, battery current | ✗ | ✓ (no measurable overhead) |
+| Settings check (`doctor`) and Auto-Sleep switch | ✗ | ✓ |
+| Several consoles at once, per-session leases | ✗ | ✓ |
+| Agent tools (MCP server) | ✗ | ✓ |
+| Access token, write-protected system folders, memory poke off by default | ✗ | ✓ |
+| Watchdog: a stuck command cannot freeze the service | ✗ | ✓ |
 
 Using an AI agent? Point it at [AGENTS.md](AGENTS.md) (also in the release zip): setup, safety rules, the dev loop and recovery in one file.
 
@@ -47,13 +69,14 @@ Everything below is written for developers and AI agents that set up and drive c
 | `AGENTS.md` | Guide for AI agents (setup, rules, loop, recovery) |
 | `src/` | Patch against upstream sys-botbase + [build instructions](src/BUILD.md) |
 | `tools/swkit.py` | The CLI |
+| `tools/swkit_mcp.py` | MCP server: swkit as tools for AI agents (`claude mcp add nx-autodev -- python tools/swkit_mcp.py`) |
 | `tools/nxmux.py` | PC-wide nxlink stdio listener, routes app output per console (started by `swkit run`) |
 | `tools/mock_botbase.py` | Fake console for offline tests |
 | `tools/nxbench/` | Small CPU / DRAM load NRO (cores 0-2, frame times) for overhead A/B tests; `crash` argument = deliberate crash for testing `run` |
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.5.2`: `exefs.nsp` SHA-256 `374D5F50AB69B4742E0622DBA6631FCD751F37206A8A83A8F58EC91F5F2035D3`. swkit requires the sysmodule at 0.5.2 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.6.0`: `exefs.nsp` SHA-256 `34313199CA62DF3E2C59A0C81FFFAD55630A07893BA8933497FA8D79403E0E52`. swkit requires the sysmodule at 0.6.0 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy the release zip's `atmosphere/` (or this repo's `sd/` contents) to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -106,7 +129,12 @@ swkit symbolize REPORT --elf F [--module M]  an Atmosphère crash report -> func
 swkit macro play FILE [--speed X] [--dry] | macro record FILE [--duration S] [--hz N]
 swkit mux [status|start|stop]                the PC-wide stdio listener (no console needed)
 swkit close                                  close the running title (verifies the close dialog before A)
-swkit ls DIR | get REMOTE LOCAL | put LOCAL REMOTE | rm REMOTE (file or empty folder)  [--force for protected paths] | crashes [--fetch DIR]
+swkit ls DIR | get REMOTE LOCAL | put LOCAL REMOTE | rm REMOTE  [--force for protected paths] | crashes [--fetch DIR]
+                                             get: a file, or a whole folder into LOCAL; rm: one file or one empty
+                                             folder (never recursive, no wildcards)
+swkit tail REMOTE [-n N] [-f [--interval S] [--duration S] [--out F]]   an SD log file; -f follows it as it grows
+swkit clip out.mp4 [--seconds S] [--fps F] [--keep-frames | --frames-only]   screen recording (ffmpeg: $FFMPEG or PATH)
+swkit settings [--auto-sleep never|1m..30m] [--docked-sleep never|1h..12h]   show / change Auto-Sleep (old value returned)
 swkit sync LOCAL_DIR SD_DIR [--dry] [--size-only] [--verify] [--delete]
                                              upload only changed files: size, then SHA-256 on the console; a
                                              per-console manifest skips hashing of files unchanged since the last
@@ -168,10 +196,11 @@ launchTile N [R|none]      -> "OK pid=.. title=.. ms=.. override=0|1 picker=n" |
 sysinfo                    -> "SYSINFO fw=.. ams=.. hw=.. uptime=.. battery=.. charger=.. perf=.. temp_mc=.. heap_free=.. heap_used=.. title=.. launches=.."
 perfStat                   -> "PERF cpu_hz= gpu_hz= emc_hz= soc_mc= pcb_mc= battery= charger= batt_ma= batt_avg_ma= batt_mv= fuel_gauge= perf= launches= title= uptime= us="
 sysCheck                   -> "CHECK sleep_handheld= sleep_console= screen_lock= theme= sd_free= sd_total= launches= uptime="
+setSleep H C               -> "OK sleep_handheld=old->new sleep_console=old->new" (plans 0-5, 5 = Never, -1 keep)
 netTest IP PORT [WORD]     -> console connects to IP:PORT, sends "nx-autodev netTest WORD" -> "OK connected ms= sent=" | "ERR connect errno="
 inputState                 -> "INPUT buttons=0x.. seen=0x.. lx= ly= rx= ry=" (seen = buttons since the previous inputState)
 fileList DIR [force]       -> "F <size> <name>" / "D - <name>" ... "END <n>"
-fileGet PATH [force]       -> "FILE <n>\n" + n bytes (connection closed on a read error)
+fileGet PATH [force] [off=B] [max=N] -> "FILE <n> size=<total>\n" + n bytes (a part with off / max; connection closed on a read error)
 filePut PATH N [force]     -> N raw bytes after the line -> "OK N ..." (written to .tmp, swapped in via .bak; N up to 1 TiB,
                               FAT32 cards stop at 4 GiB - 1; a bad or protected path is refused before the payload and the
                               connection closed)
@@ -190,7 +219,7 @@ Without a token the service is open to the LAN. Files in `sdmc:/config/nx-autode
 - **`allow_memory`** (empty file): enables upstream's `peek*` / `poke*` / `pointer*` / `freeze*`; off by default.
 - **Write-protected** (need `force`): `atmosphere/`, `bootloader/`, `Nintendo/`, `emummc/`, `config/nx-autodev/`, `payload.bin`, `boot.dat`, `boot.ini`, `exosphere.ini`, `hbmenu.nro`. **Read-protected**: `Nintendo/`, `emummc/`, `backup/`, `config/nx-autodev/`.
 
-### Changes against stock sys-botbase 2.5
+### Implementation changes against stock sys-botbase 2.5
 
 | Change | Why |
 |---|---|
@@ -201,6 +230,8 @@ Without a token the service is open to the LAN. Files in `sdmc:/config/nx-autode
 | `sysinfo`, file commands, `bootInfo`, `rebootTo`, auto-unlock, `launchTile` | Files, health, reboot back to HOME and app launch without touching the console. |
 | `perfStat`, `sysCheck`, `netTest`, `inputState`, launch counter | Telemetry without capture, a settings check, a console → PC firewall test, macro recording, and "reboot before R+A launches start failing". |
 | Token, memory commands off by default, protected paths, 3-client cap, release held buttons on disconnect | Safe to leave running on a shared network and with crashing scripts. |
+| Bulk data sent in 32 KB poll-gated pieces; watchdog thread (45 s without progress → the client socket is shut down) | A single large `send()` could block forever inside the console's socket service and freeze the sysmodule. |
+| `setSleep`, `fileGet off= max=` | Auto-Sleep switch for unattended use; reading the end of a growing log. |
 
 ### Licence and attribution
 Based on [sys-botbase](https://github.com/olliz0r/sys-botbase) by olliz0r and contributors, commit `45b6a6419624ed1a1f34aabc9f37336d5f130e61` (v2.5), GPL-3.0. This repository (binary, patch, tools, tests, docs) is GPL-3.0; see [LICENSE](LICENSE). Corresponding source = upstream commit + `src/sys-botbase-v2.5-lowmem.patch`. hekate boot-config / RTC reboot-reason formats follow hekate's public source.

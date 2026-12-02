@@ -12,10 +12,10 @@ index 8f907d9..3dc6661 100644
  
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..e1ea71b
+index 0000000..cd385e2
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,862 @@
+@@ -0,0 +1,921 @@
 +// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
@@ -32,7 +32,7 @@ index 0000000..e1ea71b
 +// SD card (paths relative to sdmc:/, no "..", no leading "/"; %XX escapes allowed, e.g. a space as %20 and '%' as %25;
 +// replies print names decoded):
 +//   fileList <dir>               -> "F <size> <name>" / "D - <name>" lines, then "END <count>"   | "ERR ..."
-+//   fileGet <path>               -> "FILE <n>\n" + n bytes                                      | "ERR ..."
++//   fileGet <path> [off=B] [max=N] -> "FILE <n> size=<total>\n" + n bytes (0.6.0: off / max read a part)                                      | "ERR ..."
 +//   filePut <path> <size> [force]-> the client sends <size> raw bytes right after the line; written to <path>.tmp, then
 +//                                   renamed over <path>.  -> "OK <size> total_us=.. rx_us=.. wait_us=.. wr_us=.. alloc_us=.. thread=0|1"
 +//                                   (direct fs writes; recv and SD write overlap on two buffer halves; the old file is swapped
@@ -53,6 +53,9 @@ index 0000000..e1ea71b
 +//   perfStat                     -> "PERF cpu_hz= gpu_hz= emc_hz= soc_mc= pcb_mc= battery= charger= batt_ma= batt_avg_ma= batt_mv=
 +//                                   fuel_gauge=0|1 perf= launches= title= uptime= us=" (batt_ma < 0 = discharging)
 +//   sysCheck                     -> "CHECK sleep_handheld= sleep_console= screen_lock= theme= sd_free= sd_total= launches= uptime="
++// 0.6.0:
++//   setSleep <h> <c>             -> "OK sleep_handheld=old->new sleep_console=old->new" (plans 0-5, 5 = Never, -1 = keep)
++//   fileGet off= / max=, sysinfo watchdog=<n> (commands unblocked by the watchdog)
 +//   netTest <ip> <port> [word]   -> the console connects to <ip>:<port> and sends "nx-autodev netTest <word>"; "OK connected ms=.." | "ERR .."
 +//   inputState                   -> "INPUT buttons=0x.. seen=0x.. lx= ly= rx= ry=" (physical controllers OR-ed; seen = every
 +//                                   button in hid's sample history since the previous inputState; for macro recording)
@@ -178,9 +181,35 @@ index 0000000..e1ea71b
 +}
 +static int ax_has_force(int argc, char** argv, int from) { for (int i = from; i < argc; i++) if (!strcmp(argv[i], "force")) return 1; return 0; }
 +
++// ---- 0.6.0 watchdog: a low-priority thread that shuts down the running command's client socket when the command made
++// no progress for 45 s. A blocked send/recv then returns, the command aborts and the main loop serves clients again
++// (the failure mode of 0.5.0's fileGet). Progress = any socket or SD chunk inside a command (ax_wd_tick).
++// The bsd service has a session pool (libnx num_bsd_sessions), so shutdown() is not queued behind the blocked call.
++static volatile u64 ax_wd_last;
++static volatile int ax_wd_fd = -1;
++static volatile u32 ax_wd_fired;
++static inline void ax_wd_tick(void) { ax_wd_last = armGetSystemTick(); }
++static inline void ax_wd_begin(int fd) { ax_wd_tick(); ax_wd_fd = fd; }
++static inline void ax_wd_end(void) { ax_wd_fd = -1; }
++static u8 ax_wd_stack[0x2000] __attribute__((aligned(0x1000)));
++static void ax_wd_thread(void* a) {
++    (void)a;
++    for (;;) {
++        svcSleepThread(5000000000ll);
++        int fd = ax_wd_fd;
++        if (fd >= 0 && armTicksToNs(armGetSystemTick() - ax_wd_last) > 45000000000ull) {
++            shutdown(fd, SHUT_RDWR); ax_wd_fired++; ax_wd_tick();
++        }
++    }
++}
++static void ax_wd_start(void) {
++    static Thread t;
++    if (R_SUCCEEDED(threadCreate(&t, ax_wd_thread, NULL, ax_wd_stack, sizeof ax_wd_stack, 0x3B, -2))) threadStart(&t);
++}
++
 +static int ax_recv_exact(int fd, u8* dst, u64 n) {
 +    u64 got = 0;
-+    while (got < n) { ssize_t r = recv(fd, dst + got, (size_t)(n - got), 0); if (r <= 0) return 0; got += (u64)r; }
++    while (got < n) { ssize_t r = recv(fd, dst + got, (size_t)(n - got), 0); if (r <= 0) return 0; got += (u64)r; ax_wd_tick(); }
 +    return 1;
 +}
 +// 0.5.1: bulk send that can never wedge the main loop. A single blocking send() of more than the socket's TX buffer
@@ -195,7 +224,7 @@ index 0000000..e1ea71b
 +        if (pr <= 0 || (pf.revents & (POLLERR | POLLHUP | POLLNVAL))) return 0;
 +        size_t want = (size_t)(n - sent) > 0x8000 ? 0x8000 : (size_t)(n - sent);
 +        ssize_t r = send(fd, src + sent, want, MSG_DONTWAIT);
-+        if (r > 0) sent += (u64)r;
++        if (r > 0) { sent += (u64)r; ax_wd_tick(); }
 +        else if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
 +        else return 0;
 +    }
@@ -245,6 +274,7 @@ index 0000000..e1ea71b
 +            u64 t = armGetSystemTick();
 +            if (ax_wwrite(s->off, s->buf, s->len)) ax_wfail = 1;
 +            ax_wr_ticks += armGetSystemTick() - t;
++            ax_wd_tick();
 +        }
 +        semaphoreSignal(&ax_sfree);
 +    }
@@ -429,10 +459,10 @@ index 0000000..e1ea71b
 +        ax_unlock_log("unlock_once: press ZR %d/%d at %llu ms", ax_un.pressed, ax_un.maxp, (unsigned long long)now);
 +        return;
 +    }
-+    if (cls == AXS_LOCK3) {   // 0.4.6: Screen Lock on: the same button three times (ZR x3, 300 ms apart; measured: HOME 0.6 s later)
++    if (cls == AXS_LOCK3) {   // 0.4.6: Screen Lock on: the same button three times (ZR x3, 100 ms apart since 0.6.0)
 +        ax_un.other = 0;
 +        if (ax_un.pressed >= ax_un.maxp) { ax_unlock_end("press cap reached on the Screen Lock screen"); return; }
-+        for (int i = 0; i < 3; i++) { click(HidNpadButton_ZR); if (i < 2) svcSleepThread(300000000ull); }
++        for (int i = 0; i < 3; i++) { click(HidNpadButton_ZR); if (i < 2) svcSleepThread(100000000ull); }   // 0.6.0: 100 ms gaps (was 300)
 +        ax_un.pressed++;
 +        ax_unlock_log("unlock_once: Screen Lock: ZR x3 (%d/%d) at %llu ms", ax_un.pressed, ax_un.maxp, (unsigned long long)now);
 +        return;
@@ -573,6 +603,25 @@ index 0000000..e1ea71b
 +        if (fs) { fsFsGetFreeSpace(fs, "/", &fr); fsFsGetTotalSpace(fs, "/", &tot); }
 +        printf("CHECK sleep_handheld=%d sleep_console=%d screen_lock=%d theme=%d sd_free=%lld sd_total=%lld launches=%u uptime=%llu\n",
 +               hs, cs, lock, theme, (long long)fr, (long long)tot, ax_launches, (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()));
++        return 1;
++    }
++    if (!strcmp(c, "setSleep")) {   // 0.6.0: setSleep <handheld 0-5|-1> <console 0-5|-1>: Auto-Sleep plans (5 = Never, -1 = keep)
++        if (argc < 3) { printf("ERR usage: setSleep <handheld 0-5|-1> <console 0-5|-1>\n"); return 1; }
++        int h = atoi(argv[1]), k = atoi(argv[2]);
++        if (h < -1 || h > 7 || k < -1 || k > 7) { printf("ERR plans are 0-7 (5 = Never; 6-7 raw, seen on HOS 22) or -1 (keep)\n"); return 1; }
++        if (R_FAILED(setsysInitialize())) { printf("ERR set:sys\n"); return 1; }
++        SetSysSleepSettings ss; Result rc = setsysGetSleepSettings(&ss);
++        int oh = ss.handheld_sleep_plan, ok_ = ss.console_sleep_plan;
++        if (R_SUCCEEDED(rc)) {
++            if (h >= 0) ss.handheld_sleep_plan = h;
++            if (k >= 0) ss.console_sleep_plan = k;
++            rc = setsysSetSleepSettings(&ss);
++        }
++        SetSysSleepSettings rb; int nh = -1, nk = -1;
++        if (R_SUCCEEDED(setsysGetSleepSettings(&rb))) { nh = rb.handheld_sleep_plan; nk = rb.console_sleep_plan; }
++        setsysExit();
++        if (R_FAILED(rc)) { printf("ERR setsys rc=0x%x\n", (unsigned)rc); return 1; }
++        printf("OK sleep_handheld=%d->%d sleep_console=%d->%d\n", oh, nh, ok_, nk);
 +        return 1;
 +    }
 +    if (!strcmp(c, "netTest")) {   // 0.5.0: netTest <pc-ip> <port> [word]: the console connects to the PC (firewall check) and sends one line
@@ -740,10 +789,10 @@ index 0000000..e1ea71b
 +        u64 tid = 0, pid = 0;
 +        if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&pid)) && pid) pminfoGetProgramId(&tid, pid);
 +        struct mallinfo mi = mallinfo();
-+        printf("SYSINFO fw=%s ams=%u.%u.%u hw=%s uptime=%llu battery=%u charger=%d perf=%u temp_mc=%d heap_free=%u heap_used=%u title=%016llx launches=%u\n",
++        printf("SYSINFO fw=%s ams=%u.%u.%u hw=%s uptime=%llu battery=%u charger=%d perf=%u temp_mc=%d heap_free=%u heap_used=%u title=%016llx launches=%u watchdog=%u\n",
 +               fw, (unsigned)((ams >> 56) & 0xff), (unsigned)((ams >> 48) & 0xff), (unsigned)((ams >> 40) & 0xff),
 +               hw <= 1 ? "erista" : hw <= 5 ? "mariko" : "?", (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()),
-+               have_psm ? batt : 0, have_psm ? (int)ct : -1, perf, (int)temp_mc, (unsigned)mi.fordblks, (unsigned)mi.uordblks, (unsigned long long)tid, ax_launches);
++               have_psm ? batt : 0, have_psm ? (int)ct : -1, perf, (int)temp_mc, (unsigned)mi.fordblks, (unsigned)mi.uordblks, (unsigned long long)tid, ax_launches, (unsigned)ax_wd_fired);
 +        return 1;
 +    }
 +    if (!strcmp(c, "fileList")) {   // 0.5.1: fs directory reads return the sizes in bulk (no stat per file)
@@ -778,14 +827,24 @@ index 0000000..e1ea71b
 +        FsFile f; s64 n = 0;
 +        if (R_FAILED(fsFsOpenFile(fs, fsp, FsOpenMode_Read, &f))) { printf("ERR cannot open\n"); return 1; }
 +        if (R_FAILED(fsFileGetSize(&f, &n)) || n < 0) { fsFileClose(&f); printf("ERR size\n"); return 1; }
-+        printf("FILE %lld\n", (long long)n);
++        // 0.6.0: off=<byte> max=<bytes> read a part (tail -f of a growing log); the reply adds the file's total size
++        s64 total = n, start = 0, cap = -1;
++        for (int k = 2; k < argc; k++) {
++            if (!strncmp(argv[k], "off=", 4)) start = strtoll(argv[k] + 4, NULL, 10);
++            else if (!strncmp(argv[k], "max=", 4)) cap = strtoll(argv[k] + 4, NULL, 10);
++        }
++        if (start < 0) start = 0;
++        if (start > total) start = total;
++        n = total - start;
++        if (cap >= 0 && n > cap) n = cap;
++        printf("FILE %lld size=%lld\n", (long long)n, (long long)total);
 +        fflush(stdout);
 +        // 0.3.3: data goes straight to the socket. A read error or a stalled client (SO_SNDTIMEO) aborts and closes the
 +        // connection, so the client sees a short transfer instead of zero-filled data reported as success.
 +        s64 off = 0;
 +        while (off < n) {
 +            u64 got = 0, want = (u64)(n - off) > CAP_SIZE ? CAP_SIZE : (u64)(n - off);
-+            if (R_FAILED(fsFileRead(&f, off, g_cap_buf, want, FsReadOption_None, &got)) || !got) { g_drop_client = 1; break; }
++            if (R_FAILED(fsFileRead(&f, start + off, g_cap_buf, want, FsReadOption_None, &got)) || !got) { g_drop_client = 1; break; }
 +            if (!ax_send_all(g_client_fd, (const u8*)g_cap_buf, got)) { g_drop_client = 1; break; }
 +            off += (s64)got;
 +        }
@@ -844,7 +903,7 @@ index 0000000..e1ea71b
 +                        while (off < sz) {
 +                            u64 got = 0;
 +                            if (R_FAILED(fsFileRead(&f, off, g_cap_buf, CAP_SIZE, FsReadOption_None, &got)) || !got) { ok = 0; break; }
-+                            sha256ContextUpdate(&ctx, g_cap_buf, got); off += (s64)got;
++                            sha256ContextUpdate(&ctx, g_cap_buf, got); off += (s64)got; ax_wd_tick();
 +                        }
 +                        if (ok) sha256ContextGetHash(&ctx, h);
 +                    }
@@ -1074,7 +1133,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..16e0ead 100644
+index 92e6283..73f5a3b 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -1101,7 +1160,7 @@ index 92e6283..16e0ead 100644
 +#define HEAP_SIZE 0x00200000
 +#define THREAD_SIZE 0x8000   /* nx-autodev: was 0x1A000 x4 (425 KB of the 2 MiB heap) for the freeze / touch / key / click threads; the key / click threads are now created on first use, the freeze thread only with allow_memory */
  #define VERSION_S "2.5"
-+#define AX_KIT_VERSION "0.5.2"   // reported by rebootCaps (kit=)
++#define AX_KIT_VERSION "0.6.0"   // reported by rebootCaps (kit=)
 +static char* g_cap_buf; static const u64 CAP_SIZE = 0x7D000;   // nx-autodev: the debug capture needs the stock 0x7D000 buffer (smaller sizes are refused with rc 0x668ce); reserved ONCE at start, before the heap fragments, never freed
  
  typedef enum {
@@ -1267,18 +1326,20 @@ index 92e6283..16e0ead 100644
      if (R_SUCCEEDED(rc))
          rc = threadStart(&freezeThread);
  
-@@ -1011,26 +1086,26 @@ int main()
+@@ -1011,26 +1086,28 @@ int main()
      if (R_SUCCEEDED(rc))
          rc = threadStart(&touchThread);
  
 -    // key thread
-+    // key and click sequence threads: created on first use (ax_need_thread)
-     mutexInit(&keyMutex);
+-    mutexInit(&keyMutex);
 -    rc = threadCreate(&keyboardThread, sub_key, (void*)&currentKeyEvent, NULL, THREAD_SIZE, 0x2C, -2);
 -    if (R_SUCCEEDED(rc))
 -        rc = threadStart(&keyboardThread);
--
++    ax_wd_start();   // 0.6.0: unblocks a command that made no progress for 45 s
+ 
 -    // click sequence thread
++    // key and click sequence threads: created on first use (ax_need_thread)
++    mutexInit(&keyMutex);
      mutexInit(&clickMutex);
 -    rc = threadCreate(&clickThread, sub_click, (void*)currentClick, NULL, THREAD_SIZE, 0x2C, -2);
 -    if (R_SUCCEEDED(rc))
@@ -1304,7 +1365,7 @@ index 92e6283..16e0ead 100644
              if (pfds[i].revents & POLLIN)
              {
                  if (pfds[i].fd == listenfd)
-@@ -1038,7 +1113,20 @@ int main()
+@@ -1038,7 +1115,20 @@ int main()
                      newfd = accept(listenfd, (struct sockaddr*)&client, (socklen_t*)&c);
                      if (newfd != -1)
                      {
@@ -1325,7 +1386,7 @@ index 92e6283..16e0ead 100644
                      }
                      else {
                          svcSleepThread(1e+9L);
-@@ -1051,33 +1139,49 @@ int main()
+@@ -1051,33 +1141,51 @@ int main()
                  }
                  else
                  {
@@ -1377,8 +1438,10 @@ index 92e6283..16e0ead 100644
 -                                parseArgs(linebuf, &argmain);
 +                        g_client_fd = fd;   // filePut reads its payload from the client socket
 +                        ax_cli_touch(g_client_fd);
++                        ax_wd_begin(fd);
 +                        parseArgs(linebuf, &argmain);
 +                        fflush(stdout);   // reply now, not when the next line arrives
++                        ax_wd_end();
  
 -                                if (echoCommands) {
 -                                    printf("%s\n", linebuf);
@@ -1397,7 +1460,7 @@ index 92e6283..16e0ead 100644
                      }
                  }
              }
-@@ -1086,7 +1190,14 @@ int main()
+@@ -1086,7 +1194,14 @@ int main()
          if (fr_count == 0)
              freeze_thr_state = Idle;
          mutexUnlock(&freezeMutex);
@@ -1413,7 +1476,7 @@ index 92e6283..16e0ead 100644
      }
  
      if (R_SUCCEEDED(rc))
-@@ -1098,10 +1209,9 @@ int main()
+@@ -1098,10 +1213,9 @@ int main()
          threadWaitForExit(&touchThread);
          threadClose(&touchThread);
          currentKeyEvent.state = 3;
@@ -1426,7 +1489,7 @@ index 92e6283..16e0ead 100644
      }
  
      clearFreezes();
-@@ -1249,7 +1359,7 @@ void sub_click(void* arg)
+@@ -1249,7 +1363,7 @@ void sub_click(void* arg)
              clickSequence(currentClick, &clickToken);
              free(currentClick); currentClick = NULL;
              mutexUnlock(&clickMutex);

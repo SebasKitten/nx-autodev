@@ -40,13 +40,14 @@ class State:
     jpeg = JPEG_1PX
     sd = None
     token = None
-    kit = "0.5.2"   # version reported by rebootCaps
+    kit = "0.6.0"   # version reported by rebootCaps
     grid = None   # (w, h, rgb) served by screenGrid / pixelAt / screenClass (default: black 160x90)
     boot = ["BOOT hw=mariko mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
             "ENTRY list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW (sysMMC)"]   # bootInfo reply (tests)
     inputs = []
     launches = 3          # 0.5.0 launch counter (perfStat / sysCheck / sysinfo)
     sleep_handheld = 5    # 5 = Never
+    sleep_console = 5
     input_seq = []        # inputState replies: (buttons, lx, ly[, seen]) per poll
 
 
@@ -185,8 +186,16 @@ class Handler(socketserver.StreamRequestHandler):
                       "batt_ma=-850 batt_avg_ma=-830 batt_mv=4100 fuel_gauge=1 perf=0 launches=%d title=%s uptime=%d us=5800"
                       % (State.launches, (State.title or "0" * 16).lower(), int(time.time() - T0 + 600)))
             elif cmd == "sysCheck":
-                reply("CHECK sleep_handheld=%d sleep_console=5 screen_lock=1 theme=0 sd_free=50000000000 sd_total=128000000000 "
-                      "launches=%d uptime=%d" % (State.sleep_handheld, State.launches, int(time.time() - T0 + 600)))
+                reply("CHECK sleep_handheld=%d sleep_console=%d screen_lock=1 theme=0 sd_free=50000000000 sd_total=128000000000 "
+                      "launches=%d uptime=%d" % (State.sleep_handheld, State.sleep_console, State.launches, int(time.time() - T0 + 600)))
+            elif cmd == "setSleep":   # 0.6.0
+                h, k = int(a[0]), int(a[1])
+                oh, ok_ = State.sleep_handheld, State.sleep_console
+                if h >= 0:
+                    State.sleep_handheld = h
+                if k >= 0:
+                    State.sleep_console = k
+                reply("OK sleep_handheld=%d->%d sleep_console=%d->%d" % (oh, State.sleep_handheld, ok_, State.sleep_console))
             elif cmd == "netTest":   # really connects, like the sysmodule (tests the PC's listener)
                 try:
                     with socket.create_connection((a[0], int(a[1])), timeout=3) as s2:
@@ -225,7 +234,12 @@ class Handler(socketserver.StreamRequestHandler):
                     reply("ERR cannot open")
                     continue
                 data = open(p, "rb").read()
-                reply(b"FILE %d\n" % len(data) + data)
+                kv = dict(x.split("=", 1) for x in a[1:] if "=" in x)   # 0.6.0: off= / max=
+                off = min(max(int(kv.get("off", 0)), 0), len(data))
+                part = data[off:]
+                if "max" in kv:
+                    part = part[:int(kv["max"])]
+                reply(b"FILE %d size=%d\n" % (len(part), len(data)) + part)
             elif cmd == "filePut":
                 if not (2 <= len(a) <= 3) or not a[1].isdigit() or (len(a) == 3 and a[2] != "force"):
                     reply("ERR filePut <path> <size> [force] (connection closed)")   # 0.3.2: framing error closes the client

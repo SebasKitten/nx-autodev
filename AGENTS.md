@@ -29,9 +29,9 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 busy (lease / ALERT), 4 timeout, 5 refused
    - Never invent a `kipmatch`: set it only when the user wants a kip (e.g. an overclock kip) enforced.
 4. `swkit --host IP setup --save NAME` writes `consoles.json`. From then on use `--console NAME`, and never hardcode IPs or tokens in scripts or commits.
 5. `swkit --console NAME doctor`: one pass/fail list with a `fix` for every problem. It covers sysmodule version, auto-sleep, Screen Lock, theme, SD space, launches since boot, the reboot plan, lease, nxlink, and whether the console can reach the PC's stdio port. Tell the user about every `fail`; those are things only they can change:
-   - Auto-Sleep **Never**: sleep drops Wi-Fi.
+   - Auto-Sleep **Never**: sleep drops Wi-Fi and the console becomes unreachable. If `doctor` reports it, ask the user, then `swkit settings --auto-sleep never` (docked: `--docked-sleep never`). The result shows the old value; it is a console setting, so say what you changed. Or the user sets it: System Settings → Sleep Mode.
    - Charger connected; fixed IP (DHCP reservation).
-   - A game whose HOME tile opens hbmenu via title override (R held), on tile 0 or set as `tile`.
+   - A game whose HOME tile opens hbmenu via title override (R held), on tile 0 or set as `tile`. Any installed application works (a game, a demo, a homebrew forwarder NSP). With no application installed there is no tile, and `run` / `launch` cannot start hbmenu: tell the user.
    - Windows: allow Python inbound on private networks, or app output never arrives.
    - Screen Lock ("press the same button three times") may stay on; the unlock handles it.
 6. Optional access token: if a command fails with exit 5 "requires a token", ask the user for it and pass it as `--token`, `SWITCH_TOKEN` or `"token"` in consoles.json.
@@ -72,6 +72,8 @@ Timing: a command takes ~10 ms, `screen` ~60 ms, `shot` ~65 ms. Poll no faster t
 - Reboot only after `swkit reboot --dry` showed the right entry and `GUARD ok`. Exit 10 means a guard refused (wrong NAND, stock entry, missing kip, Erista reboot chain): report it. Don't override with `--nand-any` / `--chain-ok` without the user's OK.
 - No memory peek/poke: it is disabled unless the user created `config/nx-autodev/allow_memory`, and you must not enable it.
 - No `--force` writes (system folders, boot files, `config/nx-autodev/`) except a sysmodule update or a setting the user asked for. No `--force` reads of `Nintendo/`, `emummc/`, `backup/` unless asked.
+- Deleting: `rm` removes one file or one empty folder, never recursively. `sync --delete` only touches files under its target folder, refuses top-level folders (`switch`, the SD root) and refuses to remove more than half of a folder's files (more than 20); run `--dry` first and never pass `--force` to get past those checks without the user's OK.
+- Changing console settings (`swkit settings --auto-sleep ...`): only after the user agreed; report the old value.
 - At most 3 connections per console (a 4th drops the least recently active one); close a connection on EOF. Don't retry a failing command in a loop: after two failures, change approach or report.
 - Keep evidence: every `swkit run` writes a run folder (stdio log, screenshots, perf.csv, crash report). Report its path.
 
@@ -86,6 +88,13 @@ Timing: a command takes ~10 ms, `screen` ~60 ms, `shot` ~65 ms. Poll no faster t
    - **Crash:** a new Atmosphère crash report is downloaded and symbolized (with the `.elf` next to the `.nro`, or `--elf`), and the crash dialog is closed. The run then exits 1 with `crash.backtrace`, like `"PC: my_func (source/main.c:35) +0x22c"`. Report the backtrace and don't rerun the same build hoping it passes.
 3. Drive the app with `screen`, `press`, `stick`, `touch`, `wait`, or a macro (section 7).
 4. The app exits itself, or `swkit close`.
+
+Logs and recordings:
+- `swkit tail switch/myapp/log.txt -n 50` reads the end of a log your app writes to the SD card; `-f --duration 60` follows it as it grows (text on stdout, one JSON line at the end). Use it for apps that log to SD instead of `nxlinkStdio()`.
+- `swkit get switch/myapp/logs out/` downloads a whole folder.
+- `swkit clip out.mp4 --seconds 15` records the screen (~30 fps, ~2 % frame-time cost for the app; `--fps 10` ~1 %). Needs ffmpeg (`$FFMPEG` or PATH), else `--frames-only` keeps the JPEGs. Start it after `run` has launched the app, not during the launch.
+
+MCP: `tools/swkit_mcp.py` exposes the same commands as tools (`switch_screen`, `switch_shot` returns an image, `switch_run`, ...). If your client has it configured, use those tools; the rules in this file apply the same way.
 
 Files: `swkit sync build/sd switch/myapp` uploads only changed files (size, then SHA-256 on the console; a per-console manifest skips re-hashing files unchanged since the last sync). `--verify` re-hashes everything, `--delete` removes remote files that are not local. Single files: `swkit put local switch/myapp/`; back with `swkit get REMOTE LOCAL` (streamed to `LOCAL.part`, renamed when complete; any size). Paths may contain spaces. List / delete: `ls`, `rm` (a file, or an empty folder; never recursive). Crash reports outside `run`: `swkit crashes --fetch DIR`, then `swkit symbolize REPORT --elf app.elf`.
 

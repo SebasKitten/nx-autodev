@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.0 (2026-12-02)
+Sysmodule `exefs.nsp` SHA-256 `34313199CA62DF3E2C59A0C81FFFAD55630A07893BA8933497FA8D79403E0E52`.
+
+Sysmodule:
+- Watchdog thread: when a command makes no progress for 45 s, its client socket is shut down, so a blocked socket call returns and the service keeps serving (`sysinfo watchdog=<n>` counts these).
+- `fileGet off=<byte> max=<bytes>`: read part of a file; the reply carries the total size.
+- `setSleep <handheld> <console>`: Auto-Sleep plans through set:sys (0-5, 5 = Never; 6-7 accepted as raw values: an OLED on HOS 22.5 reported docked plan 6).
+- Screen Lock unlock: ZR ×3 with 100 ms gaps (was 300 ms); OLED Screen Lock → HOME ~2 s.
+
+swkit:
+- `get` downloads a whole folder (recursive) when REMOTE is a folder; empty folders work.
+- `tail REMOTE [-n N] [-f]`: the end of an SD log file; `-f` follows it as it grows (handles rewrites).
+- `clip out.mp4`: screen recording with two capture requests in flight. OLED: ~30 fps on HOME; app frame time +2.2 % at full rate, +0.9 % at 10 fps (nxbench, 3 cores). Encodes with ffmpeg (`$FFMPEG` / PATH) at constant 30 fps from the real frame times; `--frames-only` without ffmpeg.
+- `settings`: shows Auto-Sleep / Screen Lock / theme; `--auto-sleep` / `--docked-sleep` change Auto-Sleep and return the old value.
+- `sync --delete` refuses top-level folders and refuses to delete more than half of a folder (> 20 files) unless `--force`; checked before anything is uploaded.
+- `tools/swkit_mcp.py`: MCP server (stdio, no dependencies) exposing swkit as agent tools; `switch_shot` returns an image.
+- Requires the sysmodule at 0.6.0.
+
+Investigated, not added: starting an application directly from the sysmodule. `ns:dev LaunchApplicationForDevelop` exists only up to 9.2.0, and `pgl` launches do not register the process with `am` as an application; only qlaunch can create applications. Launching stays on-console `launchTile` (title override).
+
+Verified on hardware (OLED): install + reboot through Screen Lock with 100 ms gaps; `tail` of a 170 KB log; folder `get`; `clip` 33.5 fps on HOME; nxbench A/B with a clip running; `settings` change and restore; 62 offline tests.
+
 ## 0.5.2 (2026-12-02)
 Sysmodule `exefs.nsp` SHA-256 `374D5F50AB69B4742E0622DBA6631FCD751F37206A8A83A8F58EC91F5F2035D3`.
 - `fileDel` / `swkit rm` also delete an empty folder (reply `OK dir`; `rm` reports `"dir": true`). Non-empty folders are refused, never deleted recursively; protected paths still need `force`.
