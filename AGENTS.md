@@ -125,7 +125,52 @@ shot frame.jpg
 - `swkit macro play steps.txt [--speed 2] [--dry]`: every held button and stick is released at the end, also on errors. The same hard rules apply as for single inputs (no A on HOME).
 - `swkit macro record steps.txt --duration 30`: records what a **human** does on the console's controllers, in the same format. Quick taps are kept.
 
-## 8. Reboot and recovery
+## 8. Step files and saving tokens
+
+Every tool call costs tokens for the call and its JSON, and a screenshot costs far more. When you do something a second time, write it down as a step file and run it with one call:
+
+```
+# boot_check.txt      run: swkit --console oled --brief do boot_check.txt --var nro=build/app.nro
+# (full-line comments only)
+on-fail shot ${out}/fail.jpg
+screen
+expect screen=home
+run ${nro} --timeout 120 --out ${out}/run
+expect timed_out=false
+keep exit log
+```
+
+Line by line: `on-fail` registers a screenshot that is taken only if a later step fails (register these first). `expect screen=home` stops the file with exit 5 unless the console is on HOME. `keep` copies fields of the last result into `kept`.
+
+- A step is any swkit command without the leading `swkit` and without global options (`--console`, `--host`, `--brief` go on the `do` line). Not allowed in a step: `do`, `lease`, `setup`, `install-sysmodule`, `tail --follow`.
+- Directives:
+
+  | Directive | Meaning |
+  |---|---|
+  | `set NAME=VALUE` | variable; `--var NAME=VALUE` on the command line wins |
+  | `${NAME}` | built in: `${out}` (output folder, created on first use), `${console}`, `${host}`, `${ts}`, `${recipe_dir}` |
+  | `sleep S` | pause on the PC |
+  | `expect FIELD=VALUE ...` | check the last result; also `!=` `<` `>` `<=` `>=` and `~` (regex); dotted fields (`lease.owner`) |
+  | `save NAME=FIELD` | last result's field into `${NAME}` (e.g. `hash`, then `save h=hash`, `wait --hash ${h}`) |
+  | `keep FIELD` / `keep NAME=FIELD` | add a field to the final result's `kept` |
+  | `retry N COMMAND` | up to N more attempts, 1 s apart |
+  | `try COMMAND` | a failure doesn't stop the file (check with `expect ok=false`) |
+  | `on-fail COMMAND` | runs when a later step fails, e.g. a screenshot for the human |
+
+- The whole file is checked before anything runs: unknown commands, bad options and refused steps exit 2 and touch nothing. `--dry` only checks (and says whether the file sends input).
+- The lease is taken once for the whole file, and only when a step sends input. A file of read-only steps (`screen`, `wait`, `clip`, `shot`, `get`, `tail` ...) runs even while someone else holds the lease.
+- Result: `{"ok", "steps", "done", "s", "kept", "files", "failed": {"line", "step", "error", "code", "on_fail"}}`. The exit code is the failed step's code. `--trace` adds one short line per step.
+- MCP: `switch_do` (file, vars `"a=1;b=2"`, out, dry, trace). Step files with `--force` / `--ignore-lease` / `--token` are refused there unless the user set `SWKIT_MCP_ALLOW_FORCE=1`.
+- Examples: `recipes/`.
+
+Other ways to spend fewer tokens:
+- `--brief` (or `SWITCH_BRIEF=1`) on any command: strings over 160 characters are cut, lists of more than 5 values keep the last 3, lists of objects become `"[N items]"`, objects nest 2 levels. Leave it off when you need the full list (`ls`, `crashes`).
+- Read the screen as text (`screen`, `wait --screen`, `hash`, `diff`, `pixel`), not as a picture. Use `shot` only when the text answer is not enough, or for the human.
+- Read logs with `tail REMOTE -n 20`, not `get`. Read a `run` result's `log_tail`, and open `stdio.log` only when it is not enough.
+- Branch on the exit code first and parse the JSON only when you need a value.
+- Keep step files in your own project (e.g. `tools/switch/`), not in the kit folder, so updates don't overwrite them.
+
+## 9. Reboot and recovery
 
 | Symptom | Action |
 |---|---|
@@ -145,11 +190,11 @@ shot frame.jpg
 
 Health: `swkit sysinfo` (firmware, battery, temperature, heap, launches), `swkit perf --every 1 --duration 60`, `swkit bench` (latency).
 
-## 9. Offline testing
+## 10. Offline testing
 
 `python tools/mock_botbase.py --port 16000 [--jpeg frame.jpg] [--sd DIR]` emulates the sysmodule. Point swkit at it with `--host 127.0.0.1 --port 16000`. `python -m unittest discover -s tests` runs the suite.
 
-## 10. Session checklist
+## 11. Session checklist
 
 1. `swkit doctor` (first session on a console) or `swkit info` → `swkit lease take --tag <run>`.
 2. `swkit screen`: get to HOME with the launch tile selected (`swkit close` if a title runs, `swkit wake` if dark).

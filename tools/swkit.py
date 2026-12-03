@@ -24,10 +24,13 @@ import sys
 import time
 import zlib
 import struct
+import contextlib
+import io
+import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.6.6"
+VERSION = "0.6.7"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
@@ -2905,8 +2908,317 @@ def cmd_macro(cfg, args):
     return {"ok": True, **macro_play(cfg, Path(args.file), args.speed, args.dry)}
 
 
+# ---------------------------------------------------------------- 0.6.7: step files (`swkit do`) and --brief
+
+DO_READ_ONLY = {"info", "sysinfo", "shot", "grid", "pixel", "screen", "hash", "wait", "ls", "get", "tail", "crashes", "perf",
+                "resources", "diff", "clip", "symbolize", "bench", "alert", "doctor"}
+DO_REFUSED = {"do": "no nested step files", "lease": "`do` takes and releases the lease itself",
+              "setup": "run setup by hand", "install-sysmodule": "run install-sysmodule by hand"}
+DO_FILE_KEYS = ("file", "folder", "video", "frames_dir", "log", "csv", "heatmap", "current", "nxlink_log", "srt")
+_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _do_tokens(line):
+    """Split like a shell, but keep backslashes (Windows paths): quotes group, nothing escapes."""
+    lex = shlex.shlex(line, posix=True)
+    lex.whitespace_split, lex.escape, lex.commenters = True, "", ""
+    return list(lex)
+
+
+def _do_field(res, path):
+    cur = res
+    for part in path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        elif isinstance(cur, list) and re.fullmatch(r"-?\d+", part) and -len(cur) <= int(part) < len(cur):
+            cur = cur[int(part)]
+        else:
+            raise KeyError(path)
+    return cur
+
+
+def _do_str(v):
+    return "true" if v is True else "false" if v is False else "null" if v is None else str(v)
+
+
+def _do_compare(have, op, want):
+    if op == "~":
+        return re.search(want, _do_str(have)) is not None
+    hs = _do_str(have)
+    if op in ("=", "!="):
+        return (hs == want) == (op == "=")
+    try:
+        a, b = float(hs), float(want)
+    except ValueError:
+        return False
+    return {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
+
+
+def _do_files(res, acc):
+    if isinstance(res, dict):
+        for k, v in res.items():
+            if k in DO_FILE_KEYS and isinstance(v, str) and v not in acc:
+                acc.append(v)
+            elif isinstance(v, dict):
+                _do_files(v, acc)
+
+
+def do_parse(path: Path):
+    """Step file -> [(line_no, op, tokens)]. op: cmd | set | sleep | retry | try | expect | save | keep | on-fail."""
+    steps = []
+    for no, raw in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        ln = raw.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        try:
+            t = _do_tokens(ln)
+        except ValueError as e:
+            raise SwkitError(f"{path.name}:{no}: {e}: {ln}", EXIT_USAGE)
+        op = t[0].lower()
+        if op in ("set", "sleep", "retry", "try", "expect", "save", "keep", "on-fail"):
+            need = {"set": 2, "sleep": 2, "retry": 3, "try": 2, "expect": 2, "save": 2, "keep": 2, "on-fail": 2}[op]
+            if len(t) < need:
+                raise SwkitError(f"{path.name}:{no}: '{op}' needs more arguments: {ln}", EXIT_USAGE)
+            if op == "retry" and not re.fullmatch(r"\d+", t[1]):
+                raise SwkitError(f"{path.name}:{no}: retry N COMMAND (N = extra attempts): {ln}", EXIT_USAGE)
+            steps.append((no, op, t[1:]))
+        else:
+            steps.append((no, "cmd", t))
+    return steps
+
+
+def _do_cmd_tokens(op, t):
+    """The swkit command inside a step, or None (set / sleep / expect / save / keep)."""
+    if op == "cmd":
+        return t
+    if op in ("try", "on-fail"):
+        return t
+    if op == "retry":
+        return t[1:]
+    return None
+
+
+def cmd_do(cfg, args):
+    """Run a step file: one swkit command per line plus set / sleep / retry / try / expect / save / keep / on-fail.
+    The lease is taken once (only when a step sends input), every step runs in this process, and one short JSON
+    result comes back: ok, the failed step, kept values and the files the steps wrote."""
+    path = Path(args.file)
+    if not path.is_file():
+        raise SwkitError(f"no step file {path}", EXIT_USAGE)
+    steps = do_parse(path)
+    t_start = datetime.now()
+    v = {"console": cfg["name"], "host": cfg["host"], "recipe_dir": str(path.resolve().parent),
+         "ts": t_start.strftime("%Y%m%d-%H%M%S")}
+    out_dir = Path(args.out) if args.out else state_dir() / "do" / f"{path.stem}_{v['ts']}"
+    v["out"] = str(out_dir)
+    for kv in args.var or []:
+        if "=" not in kv:
+            raise SwkitError(f"--var needs NAME=VALUE: {kv}", EXIT_USAGE)
+        k, val = kv.split("=", 1)
+        v[k.strip()] = val
+    cli_vars = set(v)
+    ap = build_parser()
+
+    def subst(tok, no, values, loose=False):
+        def rep(m):
+            if m.group(1) in values:
+                return str(values[m.group(1)])
+            if loose:
+                return "1"
+            raise SwkitError(f"{path.name}:{no}: unknown variable ${{{m.group(1)}}}", EXIT_USAGE)
+        return _VAR.sub(rep, tok)
+
+    def parse_cmd(toks, no):
+        if toks[0].startswith("-"):
+            raise SwkitError(f"{path.name}:{no}: global options (--console, --host, ...) belong on the `do` command line", EXIT_USAGE)
+        if toks[0] in DO_REFUSED:
+            raise SwkitError(f"{path.name}:{no}: '{toks[0]}' not allowed in a step file: {DO_REFUSED[toks[0]]}", EXIT_USAGE)
+        if toks[0] == "tail" and any(x in ("-f", "--follow") for x in toks):
+            raise SwkitError(f"{path.name}:{no}: tail --follow streams forever; use tail -n N", EXIT_USAGE)
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                a = ap.parse_args(toks)
+        except SystemExit:
+            msg = (err.getvalue().strip().splitlines() or ["bad arguments"])[-1]
+            raise SwkitError(f"{path.name}:{no}: {msg}: {' '.join(toks)}", EXIT_USAGE)
+        for k in ("console", "host", "port", "token", "ignore_lease", "ignore_alert"):
+            setattr(a, k, getattr(args, k, None))
+        return a
+
+    # check every step before touching the console (unknown commands, bad options, refused commands)
+    static = dict(v)
+    needs_lease = False
+    for no, op, t in steps:
+        if op == "set":
+            if "=" not in t[0]:
+                raise SwkitError(f"{path.name}:{no}: set NAME=VALUE", EXIT_USAGE)
+            k, val = t[0].split("=", 1)
+            if k not in cli_vars:   # --var wins over set
+                static[k] = subst(val, no, static, loose=True)
+        elif op == "save":
+            for x in t:
+                static[x.split("=", 1)[0]] = "1"
+        elif op == "sleep":
+            try:
+                float(subst(t[0], no, static, loose=True))
+            except ValueError:
+                raise SwkitError(f"{path.name}:{no}: sleep SECONDS", EXIT_USAGE)
+        elif op == "expect":
+            for x in t:
+                if not re.match(r"^[\w.-]+(<=|>=|!=|=|<|>|~)", x):
+                    raise SwkitError(f"{path.name}:{no}: expect FIELD=VALUE (also != < > <= >= ~): {x}", EXIT_USAGE)
+        ct = _do_cmd_tokens(op, t)
+        if ct:
+            a = parse_cmd([subst(x, no, static, loose=True) for x in ct], no)
+            if a.cmd not in DO_READ_ONLY and op != "on-fail":
+                needs_lease = True
+    n_actions = sum(1 for s in steps if s[1] != "on-fail")
+    if args.dry:
+        return {"ok": True, "recipe": str(path), "steps": n_actions, "sends_input": needs_lease, "out": v["out"]}
+
+    if needs_lease:
+        check_alert(cfg, args)
+        check_lease(cfg, args)
+    prev = take_lease(cfg, tag=f"do:{path.stem}", minutes=args.lease_minutes) if needs_lease and not args.ignore_lease else False
+    last, kept, files, trace, on_fail = None, {}, [], [], []
+    done, failed, t0 = 0, None, time.monotonic()
+
+    def run_cmd(toks, no):
+        a = parse_cmd([subst(x, no, v) for x in toks], no)
+        for x in toks:   # ${out} and the parent folders of output paths below it exist before the command runs
+            if "${out}" in x:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                p = Path(subst(x, no, v).split("=", 1)[-1])
+                if p.resolve() != out_dir.resolve():
+                    p.parent.mkdir(parents=True, exist_ok=True)
+        r = COMMANDS[a.cmd](dict(cfg), a)
+        if isinstance(r, dict) and r.get("ok", True) is False:
+            raise SwkitError(r.get("error") or f"{a.cmd} reported ok=false", EXIT_ERR, result=r)
+        return r
+
+    try:
+        for no, op, t in steps:
+            ts = time.monotonic()
+            label = f"L{no} {op if op != 'cmd' else t[0]}"
+            try:
+                if op == "on-fail":
+                    on_fail.append((no, t))
+                    continue
+                if op == "set":
+                    k, val = t[0].split("=", 1)
+                    if k not in cli_vars:
+                        v[k] = subst(val, no, v)
+                elif op == "sleep":
+                    time.sleep(float(subst(t[0], no, v)))
+                elif op == "expect":
+                    if last is None:
+                        raise SwkitError("expect: no previous result", EXIT_USAGE)
+                    for x in t:
+                        m = re.match(r"^([\w.-]+)(<=|>=|!=|=|<|>|~)(.*)$", x)
+                        fld, cmp_, want = m.group(1), m.group(2), subst(m.group(3), no, v)
+                        try:
+                            have = _do_field(last, fld)
+                        except KeyError:
+                            raise SwkitError(f"expect {x}: the previous result has no field '{fld}'", EXIT_REFUSED,
+                                             fields=sorted(last)[:30])
+                        if not _do_compare(have, cmp_, want):
+                            raise SwkitError(f"expect {x}: got {_do_str(have)[:120]}", EXIT_REFUSED)
+                elif op in ("save", "keep"):
+                    if last is None:
+                        raise SwkitError(f"{op}: no previous result", EXIT_USAGE)
+                    for x in t:
+                        name, fld = x.split("=", 1) if "=" in x else (x.split(".")[-1], x)
+                        try:
+                            val = _do_field(last, fld)
+                        except KeyError:
+                            raise SwkitError(f"{op} {x}: the previous result has no field '{fld}'", EXIT_REFUSED,
+                                             fields=sorted(last)[:30])
+                        if op == "save":
+                            v[name] = _do_str(val)
+                        else:
+                            kept[name] = val
+                elif op == "retry":
+                    n = int(t[0])
+                    for i in range(n + 1):
+                        try:
+                            last = run_cmd(t[1:], no)
+                            break
+                        except SwkitError:
+                            if i == n:
+                                raise
+                            time.sleep(1.0)
+                elif op == "try":
+                    try:
+                        last = run_cmd(t, no)
+                    except SwkitError as e:
+                        last = {"ok": False, "error": str(e), "code": e.code}
+                        trace.append(f"{label} tolerated: {str(e)[:100]}")
+                        done += 1
+                        continue
+                else:
+                    last = run_cmd(t, no)
+                if op in ("cmd", "retry", "try"):
+                    _do_files(last, files)
+                done += 1
+                trace.append(f"{label} ok {time.monotonic() - ts:.2f}s")
+            except SwkitError as e:
+                failed = {"line": no, "step": " ".join(([op] if op != "cmd" else []) + t), "error": str(e), "code": e.code}
+                for k in ("fields", "lease"):
+                    if k in e.extra:
+                        failed[k] = e.extra[k]
+                trace.append(f"{label} FAILED")
+                break
+        if failed:
+            hooks = []
+            for no, t in on_fail:
+                try:
+                    r = run_cmd(t, no)
+                    _do_files(r, files)
+                    hooks.append(f"L{no} ok")
+                except SwkitError as e:
+                    hooks.append(f"L{no} failed: {str(e)[:100]}")
+            if hooks:
+                failed["on_fail"] = hooks
+    finally:
+        if prev is not False:
+            end_lease(cfg, prev)
+    res = {"ok": failed is None, "recipe": str(path), "steps": n_actions, "done": done, "s": round(time.monotonic() - t0, 2)}
+    if kept:
+        res["kept"] = kept
+    if files:
+        res["files"] = files
+    if failed:
+        res["failed"] = failed
+        res["code"] = failed["code"]
+    if args.trace:
+        res["trace"] = trace
+    return res
+
+
+def brief(v, key="", depth=0):
+    """--brief: the same JSON with long parts cut. Scalars stay; strings > 160 chars are cut (errors at 400);
+    lists of more than 5 scalars keep the last 3 after a '... N more' marker; lists of objects become '[N items]';
+    objects nest 2 levels deep."""
+    if isinstance(v, str):
+        lim = 400 if key in ("error", "step") else 160
+        return v if len(v) <= lim else v[:lim - 1] + "…"
+    if isinstance(v, dict):
+        if depth >= 2:
+            return f"{{{len(v)} keys}}"
+        return {k: brief(x, k, depth + 1) for k, x in v.items() if k != "note"}
+    if isinstance(v, list):
+        if all(not isinstance(x, (dict, list)) for x in v):
+            if len(v) <= 5:
+                return [brief(x, key, depth) for x in v]
+            return [f"... {len(v) - 3} more"] + [brief(x, key, depth) for x in v[-3:]]
+        return f"[{len(v)} items]"
+    return v
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="swkit", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--brief", action="store_true", help="short JSON: long strings, lists and deep objects cut ($SWITCH_BRIEF=1)")
     ap.add_argument("--console", help="console name from consoles.json ($SWITCH_CONSOLE)")
     ap.add_argument("--host", help="console IP/hostname ($SWITCH_HOST)")
     ap.add_argument("--port", type=int)
@@ -3096,6 +3408,14 @@ def build_parser():
     reboot_opts(p)
     p = sp.add_parser("bench", help="measure command latency")
     p.add_argument("--reps", type=int, default=5)
+    p = sp.add_parser("do", help="run a step file (one swkit command per line + set/sleep/retry/try/expect/save/keep/on-fail), "
+                                 "one short JSON result")
+    p.add_argument("file")
+    p.add_argument("--var", action="append", metavar="NAME=VALUE", help="set ${NAME} (wins over `set` in the file); repeatable")
+    p.add_argument("--out", help="folder for ${out} (default: <state>/do/<file>_<timestamp>)")
+    p.add_argument("--dry", action="store_true", help="check every step, touch nothing")
+    p.add_argument("--trace", action="store_true", help="add one short line per step to the result")
+    p.add_argument("--lease-minutes", type=int, default=30)
     return ap
 
 
@@ -3106,6 +3426,7 @@ COMMANDS = {
     "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "setup": cmd_setup, "install-sysmodule": cmd_install,
     "bench": cmd_bench, "mux": cmd_mux, "perf": cmd_perf, "doctor": cmd_doctor, "wake": cmd_wake, "symbolize": cmd_symbolize,
     "macro": cmd_macro, "clip": cmd_clip, "diff": cmd_diff, "settings": cmd_settings, "resources": cmd_resources,
+    "do": cmd_do,
 }
 NO_CONSOLE = ("mux", "symbolize")
 
@@ -3178,6 +3499,7 @@ def main(argv=None):
     ap = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(argv)
+    short = args.brief or os.environ.get("SWITCH_BRIEF") == "1"
     if args.console and "," in args.console and args.cmd not in NO_CONSOLE:
         return fan_out(argv, args, [n.strip() for n in args.console.split(",") if n.strip()])
     try:
@@ -3187,10 +3509,13 @@ def main(argv=None):
         out = COMMANDS[args.cmd](cfg, args)
         out.setdefault("cmd", args.cmd)
         out.setdefault("console", cfg["name"])
-        print(json.dumps(out, default=str))
-        return EXIT_OK if out.get("ok", True) else EXIT_ERR
+        print(json.dumps(brief(out) if short else out, default=str))
+        if not out.get("ok", True):
+            return (out.get("code") if args.cmd == "do" else None) or EXIT_ERR   # do: the failed step's exit code
+        return EXIT_OK
     except SwkitError as e:
-        print(json.dumps({"ok": False, "cmd": args.cmd, "error": str(e), "code": e.code, **e.extra}, default=str))
+        err = {"ok": False, "cmd": args.cmd, "error": str(e), "code": e.code, **e.extra}
+        print(json.dumps(brief(err) if short else err, default=str))
         return e.code
     except KeyboardInterrupt:
         print(json.dumps({"ok": False, "cmd": args.cmd, "error": "interrupted"}))

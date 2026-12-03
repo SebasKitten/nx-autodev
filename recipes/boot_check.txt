@@ -1,0 +1,9 @@
+# Boot an NRO from HOME and report how it ended.
+# swkit --console NAME --brief do recipes/boot_check.txt --var nro=build/app.nro [--var secs=120]
+set secs=120
+on-fail shot ${out}/fail.jpg
+screen
+expect screen=home
+run ${nro} --timeout ${secs} --out ${out}/run
+expect timed_out=false
+keep exit log
