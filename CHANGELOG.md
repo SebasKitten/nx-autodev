@@ -1,7 +1,7 @@
 # Changelog
 
-## 0.6.7 (unreleased)
-swkit only; the sysmodule stays at 0.6.6 (`exefs.nsp` SHA-256 `955A58A141DD941FED0D0AF5CF558019881B0F874C378DC5516153ADC1B7B6C4`). Fewer tokens for agents that repeat the same console work:
+## 0.6.7 (2026-12-03)
+Tested against the mock sysmodule only (82/82 offline tests); not yet run on a console. swkit only; the sysmodule stays at 0.6.6 (`exefs.nsp` SHA-256 `955A58A141DD941FED0D0AF5CF558019881B0F874C378DC5516153ADC1B7B6C4`). Fewer tokens for agents that repeat the same console work:
 - `swkit do STEPS.txt`: a step file of swkit commands plus `set` / `sleep` / `retry` / `try` / `expect` / `save` / `keep` / `on-fail` and `${vars}` (`--var`, built-in `${out}` / `${console}` / `${ts}`). Every step is checked before anything runs (exit 2, nothing touched; `--dry` checks only). The lease is taken once, and only when a step sends input, so read-only files (e.g. `clip`) run beside another owner's lease. One result: `ok`, `done`, `kept`, `files`, `failed` (line, step, error, code, on-fail results); exit code = the failed step's code. `--trace` adds one line per step.
 - `--brief` / `SWITCH_BRIEF=1` on every command: long strings cut, long lists shortened to their last 3 values, lists of objects counted, objects 2 levels deep.
 - MCP `switch_do` (runs with `--brief`); step files containing `--force` / `--ignore-lease` / `--token` are refused unless `SWKIT_MCP_ALLOW_FORCE=1`. MCP server reports its version as 0.6.7 (said 0.6.3).
