@@ -967,6 +967,110 @@ class DevAidsTest(KitBase):
         self.assertEqual(swkit._fan_paths(args)["runs"]("erista"), str(swkit.Path("runs") / "erista"))
 
 
+class DoTest(KitBase):
+    """0.6.7: step files (`swkit do`) and --brief."""
+
+    def recipe(self, text, name="r.txt"):
+        p = os.path.join(self.tmp, name)
+        open(p, "w", encoding="utf-8").write(text)
+        return p
+
+    def lease_file(self):
+        return os.path.join(self.env["SWITCH_KIT_STATE"], "locks", "127.0.0.1.lock")
+
+    def test_full_recipe(self):
+        out = os.path.join(self.tmp, "do_out")
+        p = self.recipe("# comment\nset who=agent\npress A\nscreen\nexpect screen=dark ok=true\n"
+                        "hash\nsave h=hash\nwait --hash ${h} --timeout 2\nkeep matched\nshot ${out}/sub/a.jpg\n"
+                        "keep bytes shot_sha=sha256\nsleep 0.05\n")
+        rc, r = self.sw("do", p, "--out", out, "--trace")
+        self.assertEqual(rc, 0, r)
+        self.assertEqual((r["steps"], r["done"]), (11, 11), r)
+        self.assertEqual(r["kept"]["bytes"], os.path.getsize(os.path.join(out, "sub", "a.jpg")))
+        self.assertEqual(len(r["kept"]["shot_sha"]), 64)
+        self.assertEqual(r["kept"]["matched"], "hash")
+        self.assertEqual(r["files"], [str(Path(out, "sub", "a.jpg").resolve())])
+        self.assertEqual(len(r["trace"]), 11)
+        self.assertFalse(os.path.exists(self.lease_file()))   # lease taken for `press`, released afterwards
+
+    def test_fail_runs_on_fail_and_returns_step_code(self):
+        p = self.recipe("on-fail shot ${out}/fail.jpg\nscreen\nexpect screen=home\npress A\n")
+        out = os.path.join(self.tmp, "do_fail")
+        mock_botbase.State.inputs = []
+        rc, r = self.sw("do", p, "--out", out)
+        self.assertEqual(rc, 5, r)
+        self.assertEqual(r["failed"]["line"], 3, r)
+        self.assertIn("got dark", r["failed"]["error"])
+        self.assertEqual(r["failed"]["on_fail"], ["L1 ok"])
+        self.assertTrue(os.path.isfile(os.path.join(out, "fail.jpg")))
+        self.assertFalse(any(x.startswith("click") for x in mock_botbase.State.inputs))   # stopped before `press A`
+
+    def test_try_retry_and_vars(self):
+        p = self.recipe("try rm nope/none.txt\nexpect ok=false\nretry 1 get ${missing_file} ${out}/x\n")
+        rc, r = self.sw("do", p, "--var", "missing_file=nope.bin", "--out", os.path.join(self.tmp, "do_tr"))
+        self.assertNotEqual(rc, 0, r)
+        self.assertEqual(r["failed"]["line"], 3, r)
+        self.assertEqual(r["done"], 2)
+
+    def test_checked_before_anything_runs(self):
+        mock_botbase.State.inputs = []
+        for body, msg in (("press A\nlease take\n", "not allowed"), ("press A\nwait --screen home --nope 1\n", "unrecognized"),
+                          ("press A\nshot ${undefined_var}/a.jpg\n", None), ("press A\ntail log.txt -f\n", "follow"),
+                          ("press A\n--host 1.2.3.4 info\n", "global options"), ("press A\nexpect screen\n", "expect FIELD")):
+            rc, r = self.sw("do", self.recipe(body, "bad.txt"))
+            if msg is None:   # unknown variables are caught when the step runs (save can define them later)
+                self.assertEqual(rc, 2, r)
+                self.assertIn("unknown variable", r["failed"]["error"])
+                continue
+            self.assertEqual(rc, 2, (body, r))
+            self.assertIn(msg, r["error"])
+        self.assertEqual([x for x in mock_botbase.State.inputs if x.startswith("click")], ["click A"])   # only the ${} case ran
+
+    def test_dry(self):
+        rc, r = self.sw("do", self.recipe("screen\nhash\n"), "--dry")
+        self.assertEqual((rc, r["steps"], r["sends_input"]), (0, 2, False), r)
+        rc, r = self.sw("do", self.recipe("press A\n"), "--dry")
+        self.assertTrue(r["sends_input"])
+
+    def test_shipped_recipes_check(self):
+        rdir = os.path.join(HERE, "..", "recipes")
+        names = sorted(n for n in os.listdir(rdir) if n.endswith(".txt"))
+        self.assertGreaterEqual(len(names), 4)
+        for n in names:
+            rc, r = self.sw("do", os.path.join(rdir, n), "--dry")
+            self.assertEqual(rc, 0, (n, r))
+        rc, r = self.sw("do", os.path.join(rdir, "clip_now.txt"), "--dry")
+        self.assertFalse(r["sends_input"])   # documented as lease-free
+
+    def test_lease_of_another_owner(self):
+        rc, r = self.sw("lease", "take", "--tag", "other", env={"SWITCH_OWNER": "someone-else"})
+        self.assertEqual(rc, 0, r)
+        try:
+            rc, r = self.sw("do", self.recipe("press A\n"))
+            self.assertEqual(rc, 3, r)
+            rc, r = self.sw("do", self.recipe("screen\nhash\n"))   # read-only step files need no lease
+            self.assertEqual(rc, 0, r)
+        finally:
+            self.sw("lease", "release", env={"SWITCH_OWNER": "someone-else"})
+
+    def test_brief(self):
+        b = swkit.brief({"ok": True, "note": "x", "log_tail": [str(i) for i in range(20)], "points": [[1, 2, 3]] * 4,
+                         "s": "y" * 500, "error": "e" * 500, "a": {"b": {"c": {"d": 1}}}})
+        self.assertNotIn("note", b)
+        self.assertEqual(b["log_tail"], ["... 17 more", "17", "18", "19"])
+        self.assertEqual(b["points"], "[4 items]")
+        self.assertEqual(len(b["s"]), 160)
+        self.assertEqual(len(b["error"]), 400)
+        self.assertEqual(b["a"], {"b": "{1 keys}"})
+        for i in range(8):
+            open(os.path.join(self.tmp, "sd", f"f{i}.txt"), "w").write("x")
+        rc, r = self.sw("--brief", "ls", "")
+        self.assertEqual(rc, 0, r)
+        self.assertIsInstance(r["entries"], str)
+        rc, r = self.sw("ls", "", env={"SWITCH_BRIEF": "1"})
+        self.assertIsInstance(r["entries"], str)
+
+
 class AuthTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1035,6 +1139,7 @@ class McpTest(KitBase):
         self.assertEqual(out[1]["result"]["serverInfo"]["name"], "nx-autodev")
         names = [t["name"] for t in out[2]["result"]["tools"]]
         self.assertIn("switch_run", names)
+        self.assertIn("switch_do", names)
         info = json.loads(out[3]["result"]["content"][0]["text"])
         self.assertTrue(info["kit"], info)
         self.assertEqual(out[4]["result"]["content"][0]["type"], "image")

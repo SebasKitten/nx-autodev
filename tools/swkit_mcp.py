@@ -119,6 +119,16 @@ TOOLS = {
                        tag=s("lease tag (take)"), minutes=n("lease length (take)")),
                      lambda a: ["lease", a["action"]] + (["--tag", a["tag"]] if a.get("tag") else [])
                      + (["--minutes", str(int(a["minutes"]))] if a.get("minutes") else [])),
+    "switch_do": (S("Run a step file (one swkit command per line, plus set / sleep / retry / try / expect / save / keep / "
+                    "on-fail) and get one short result. Write a step file for anything you do more than once: one call "
+                    "instead of one per step. Check it with dry=true first.",
+                    file=s("PC path of the step file", True), vars=s("variables, 'NAME=VALUE;NAME=VALUE'"),
+                    out=s("folder for ${out}"), dry=b("check every step, touch nothing"), trace=b("one short line per step"),
+                    timeout=n("seconds before the server gives up (default 900)")),
+                  lambda a: ["--brief", "do", a["file"]] + [x for kv in (a.get("vars") or "").split(";") if kv.strip()
+                                                            for x in ("--var", kv.strip())]
+                  + (["--out", a["out"]] if a.get("out") else []) + (["--dry"] if a.get("dry") else [])
+                  + (["--trace"] if a.get("trace") else [])),
     "switch_cli": (S("Any other swkit command, as an argument list (see `swkit --help`). --force / --ignore-lease / --token "
                      "are refused unless the user set SWKIT_MCP_ALLOW_FORCE=1.",
                      argv={"type": "array", "items": {"type": "string"}, "description": "e.g. [\"sysinfo\"]", "required": True}),
@@ -175,6 +185,14 @@ def call(name, a):
             any(x == g or x.startswith(g + "=") for x in argv for g in GUARDED):
         return [{"type": "text", "text": json.dumps({"ok": False, "error": "switch_cli refuses --force / --ignore-lease / --token; "
                  "ask the user, who can run the command themselves or set SWKIT_MCP_ALLOW_FORCE=1"})}], True
+    if name == "switch_do" and os.environ.get("SWKIT_MCP_ALLOW_FORCE") != "1":   # same guard for steps inside the file
+        try:
+            words = open(a["file"], encoding="utf-8-sig").read().split()
+        except OSError as e:
+            words, _err = [], e
+        if any(w == g or w.startswith(g + "=") for w in words for g in GUARDED):
+            return [{"type": "text", "text": json.dumps({"ok": False, "error": "switch_do refuses step files with --force / "
+                     "--ignore-lease / --token; ask the user, who can run `swkit do` themselves or set SWKIT_MCP_ALLOW_FORCE=1"})}], True
     res, extra, rc = swkit(argv, a)
     content = [{"type": "text", "text": json.dumps(res)}]
     if extra:
@@ -186,7 +204,7 @@ def handle(msg):
     m, mid = msg.get("method"), msg.get("id")
     if m == "initialize":
         return {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
-                "serverInfo": {"name": "nx-autodev", "version": "0.6.3"}}
+                "serverInfo": {"name": "nx-autodev", "version": "0.6.7"}}
     if m == "tools/list":
         return {"tools": [{"name": k, "description": v[0]["description"], "inputSchema": v[0]["schema"]} for k, v in TOOLS.items()]}
     if m == "tools/call":

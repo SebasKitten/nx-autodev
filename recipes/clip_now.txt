@@ -1,0 +1,8 @@
+# Record what is on screen now. Read-only: needs no lease, so it can run beside another agent's boot.
+# swkit --console NAME --brief do recipes/clip_now.txt [--var secs=20] [--out DIR]
+# Needs ffmpeg ($FFMPEG or PATH); without it the JPEG frames are kept instead.
+set secs=10
+screen
+keep screen
+clip ${out}/clip.mp4 --seconds ${secs} --keep-frames
+keep frames fps

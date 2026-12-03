@@ -1,0 +1,9 @@
+# Upload the changed files of a build, boot it, fetch crash reports if it failed.
+# swkit --console NAME --brief do recipes/deploy_and_run.txt --var sd=build/sd --var app=myapp --var nro=build/myapp.nro
+on-fail crashes --newest 2 --fetch ${out}/crashes
+on-fail shot ${out}/fail.jpg
+sync ${sd} switch/${app}
+keep uploaded
+run ${nro} --close --timeout 300 --shot-every 30 --out ${out}/run
+expect timed_out=false
+keep exit log

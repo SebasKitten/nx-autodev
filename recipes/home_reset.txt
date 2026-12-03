@@ -1,0 +1,7 @@
+# Bring the console back to HOME: close a running title, wake it, pass Start / Screen Lock.
+# swkit --console NAME --brief do recipes/home_reset.txt
+try close
+wake --unlock
+retry 1 wait --screen home --timeout 20
+expect screen=home
+keep tile

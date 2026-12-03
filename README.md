@@ -124,6 +124,8 @@ Keys: `host`, `port` (6000), `reboot_entry` / `reboot_list` (0/0 = plain reboot)
 swkit setup [--entry N --list L] [--kipmatch S] [--chain-ok] [--save NAME]   first run: boot setup -> reboot entry
 swkit info | sysinfo                         state, build features, firmware, battery, temperature, heap
 swkit sysinfo --wake-rate SECS               sysmodule thread wakes/s over SECS (0.6.6+)
+swkit do STEPS.txt [--var K=V] [--out DIR] [--dry] [--trace]   step file: swkit commands + set/sleep/retry/try/expect/
+                                             save/keep/on-fail; one short JSON result (AGENTS.md §8, recipes/)
 swkit doctor [--no-net] [--launch-warn N]    one report: reachability, sysmodule, settings (auto-sleep, Screen Lock, theme),
                                              SD space, launches since boot, reboot plan, lease, nxlink, console -> PC stdio path
 swkit screen                                 home(+tile) | hbmenu | dialog | error | start | lock3 | picker | dark | other
@@ -163,7 +165,7 @@ swkit sync LOCAL_DIR SD_DIR [--dry] [--size-only] [--verify] [--delete]
                                              sync (--verify hashes all); --delete removes remote files not present locally
 swkit reboot [--entry N --list L] [--dry] [--kipmatch S] [--nand-any] [--chain-ok] [--no-script-presses]
 swkit recover | lease take|release|show | alert [--clear] | bench | install-sysmodule NSP [--reboot]
-global: --console NAME[,NAME...] | --host IP [--port P] | --token T
+global: --console NAME[,NAME...] | --host IP [--port P] | --token T | --brief (short JSON, also $SWITCH_BRIEF=1)
 ```
 
 **External launchers / CI.** A script that boots with plain `nxlink -a <console> -s app.nro` (no `swkit run`) can still get each boot's output in its own file through the shared listener:
