@@ -40,7 +40,8 @@ class State:
     jpeg = JPEG_1PX
     sd = None
     token = None
-    kit = "0.6.6"   # version reported by rebootCaps
+    kit = "0.6.8"   # version reported by rebootCaps
+    led = "off"     # 0.6.8 HOME LED state
     grid = None   # (w, h, rgb) served by screenGrid / pixelAt / screenClass (default: black 160x90)
     boot = ["BOOT hw=mariko mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
             "ENTRY list=0 n=1 nand=sys forced=0 stock=0 kips=- name=CFW (sysMMC)"]   # bootInfo reply (tests)
@@ -187,6 +188,12 @@ class Handler(socketserver.StreamRequestHandler):
                 reply("PERF cpu_hz=1020000000 gpu_hz=768000000 emc_hz=1600000000 soc_mc=41500 pcb_mc=38250 battery=100 charger=1 "
                       "batt_ma=-850 batt_avg_ma=-830 batt_mv=4100 fuel_gauge=1 perf=0 launches=%d title=%s uptime=%d us=5800"
                       % (State.launches, (State.title or "0" * 16).lower(), int(time.time() - T0 + 600)))
+            elif cmd == "led":   # 0.6.8
+                if a and a[0] in ("off", "on", "slow", "fast", "triple"):
+                    State.led = a[0]
+                    reply("OK led=%s pads=1 set=1" % a[0])
+                else:
+                    reply("ERR led off|on|slow|fast|triple")
             elif cmd == "sysCheck":
                 reply("CHECK sleep_handheld=%d sleep_console=%d screen_lock=1 theme=0 sd_free=50000000000 sd_total=128000000000 "
                       "launches=%d uptime=%d" % (State.sleep_handheld, State.sleep_console, State.launches, int(time.time() - T0 + 600)))

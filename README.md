@@ -128,7 +128,9 @@ swkit do STEPS.txt [--var K=V] [--out DIR] [--dry] [--trace]   step file: swkit 
                                              save/keep/on-fail; one short JSON result (AGENTS.md §8, recipes/)
 swkit doctor [--no-net] [--launch-warn N]    one report: reachability, sysmodule, settings (auto-sleep, Screen Lock, theme),
                                              SD space, launches since boot, reboot plan, lease, nxlink, console -> PC stdio path
-swkit screen                                 home(+tile) | hbmenu | dialog | error | start | lock3 | picker | dark | other
+swkit screen [--settle S]                    home(+tile) | hbmenu | dialog | error | start | lock3 | picker | dark | other
+                                             (--settle: two matching frames first; use before acting on dialog)
+swkit led off|on|slow|fast|triple            HOME-button LED status light (sysmodule 0.6.8+, no lease)
 swkit wake [--unlock]                        HOME presses until the screen is lit (closes the crash dialog with A);
                                              --unlock also passes Start / Screen Lock
 swkit shot out.jpg | grid out.png | pixel X Y ... | hash
@@ -143,7 +145,7 @@ swkit run app.nro [args] --shot-every 10     launch -> hbmenu -> NetLoader -> nx
           [--reboot-after N]                 reboot first when the console has N+ application launches since boot
           [--clip-on-crash | --clip-always]  opt-in: last --clip-seconds (10) at --clip-fps (5) kept in memory,
                                              crash_clip.mp4 saved when the app crashes (clip.mp4 after every run)
-swkit perf [--every S] [--duration S] [--out F.csv]   clocks, SoC / PCB temperature, battery current / voltage
+swkit perf [--every S] [--duration S] [--out F.csv]   clocks, SoC / PCB temperature, battery voltage (current only with allow_fuelgauge)
 swkit symbolize REPORT --elf F [--module M]  an Atmosphère crash report -> function + file:line per frame (addr2line)
 swkit macro play FILE [--speed X] [--dry] | macro record FILE [--duration S] [--hz N]
 swkit mux [status|start [--idle-exit S]|stop]   the PC-wide stdio listener (no console needed)
@@ -179,7 +181,7 @@ Without swkit, write two files into `<SWITCH_KIT_STATE>/nxmux/`: `<console_ip>.t
 
 **Crash reports.** `run` lists `atmosphere/crash_reports/` before the launch and checks it after the app ends. A new report is downloaded into the run folder and symbolized: PC exactly, LR / stack return addresses at offset −4 (the call site), frames of other modules skipped. `addr2line` comes from `$ADDR2LINE`, PATH, `$DEVKITPRO/devkitA64/bin` or next to nxlink. Result: `crash.backtrace` like `"PC: crash_now (source/main.c:35) +0x22c"`. The error dialog ("The software was closed because an error occurred.", screen class `error`) is closed with A, so the next run can start.
 
-**Telemetry (`perf`, `run --perf-every`).** Each sample is one `perfStat` query: CPU / GPU / EMC clocks (clkrst), SoC and PCB temperature (ts), battery %, charger, current and voltage (MAX17050 fuel gauge over i2c), performance mode, running title. No screen capture, no debugger, no memory reads. Off unless asked for. Overhead, measured on the OLED with `tools/nxbench` (3 threads on cores 0-2, ALU + 8 MiB DRAM walk, ~8.2 ms frames, 20 s per arm, 7 runs):
+**Telemetry (`perf`, `run --perf-every`).** Each sample is one `perfStat` query: CPU / GPU / EMC clocks (clkrst), SoC and PCB temperature (ts), battery %, charger and voltage (psm); battery current from the MAX17050 fuel gauge over raw i2c only when `config/nx-autodev/allow_fuelgauge` exists (0.6.8: raw reads share the bus with ptm / psm), performance mode, running title. No screen capture, no debugger, no memory reads. Off unless asked for. Overhead, measured on the OLED with `tools/nxbench` (3 threads on cores 0-2, ALU + 8 MiB DRAM walk, ~8.2 ms frames, 20 s per arm, 7 runs):
 
 | Arm | Mean frame (µs) | p99 per core (µs) |
 |---|---|---|
