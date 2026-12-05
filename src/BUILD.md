@@ -12,10 +12,10 @@ Toolchain used for the shipped binary: devkitPro **devkitA64** (GCC 16.1) with *
    (The `Atmosphere-libs` submodule is not needed.)
 3. Apply the patch (LF line endings; on Windows add `-c core.autocrlf=false` if your checkout converted files to CRLF):
    ```
-   git apply /path/to/nx-autodev/src/sys-botbase-v2.5-lowmem.patch
+   git apply /path/to/nx-autodev/src/nx-autodev.patch
    ```
 4. Build: `export DEVKITPRO=/opt/devkitpro` and `make`. A `-Wformat-truncation` warning in `reboot_core.h` is expected (entry names are cut at 95 chars).
-5. Install: `sys-botbase/sys-botbase.nsp` → `sdmc:/atmosphere/contents/430000000000000B/exefs.nsp` (+ `flags/boot2.flag`), or `swkit install-sysmodule sys-botbase/sys-botbase.nsp --reboot` when a kit build already runs.
+5. Install: `sys-botbase/nx-autodev.nsp` → `sdmc:/atmosphere/contents/430000000000000B/exefs.nsp` (+ `flags/boot2.flag`), or `swkit install-sysmodule sys-botbase/nx-autodev.nsp --reboot` when a kit build already runs.
 
 The shipped `exefs.nsp` was built exactly this way from a fresh upstream archive. Rebuilds elsewhere may differ in hash; compare behaviour, not bytes.
 

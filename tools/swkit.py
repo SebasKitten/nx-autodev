@@ -33,7 +33,7 @@ from pathlib import Path
 VERSION = "0.6.9"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
-SYSBOTBASE_TID = "430000000000000B"
+KIT_TID = "430000000000000B"
 EXIT_OK, EXIT_ERR, EXIT_USAGE, EXIT_BUSY, EXIT_TIMEOUT, EXIT_REFUSED = 0, 1, 2, 3, 4, 5
 EXIT_UNREACHABLE, EXIT_NOT_HOME = 9, 11
 _TOKEN = None          # auth token for the console (--token / $SWITCH_TOKEN / consoles.json "token")
@@ -2183,7 +2183,7 @@ def cmd_install(cfg, args):
     data = Path(args.nsp).read_bytes()
     if data[:4] != b"PFS0" or len(data) < 0x1000:   # a wrong file here = no sysmodule (and no remote access) after the reboot
         raise SwkitError("not an ExeFS PFS0 image (expected the built .nsp / exefs.nsp)", EXIT_USAGE)
-    remote = f"atmosphere/contents/{SYSBOTBASE_TID}/exefs.nsp"
+    remote = f"atmosphere/contents/{KIT_TID}/exefs.nsp"
     prev = take_lease(cfg, "install", 20, getattr(args, "ignore_lease", False))
     try:
         with Conn(cfg["host"], cfg["port"], timeout=30, need=(0, 3)) as c:   # any nx-autodev build can update itself

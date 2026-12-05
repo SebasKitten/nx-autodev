@@ -193,7 +193,7 @@ Health: `swkit sysinfo` (firmware, battery, temperature, heap, launches), `swkit
 
 ## 10. Offline testing
 
-`python tools/mock_botbase.py --port 16000 [--jpeg frame.jpg] [--sd DIR]` emulates the sysmodule. Point swkit at it with `--host 127.0.0.1 --port 16000`. `python -m unittest discover -s tests` runs the suite.
+`python tools/mock_autodev.py --port 16000 [--jpeg frame.jpg] [--sd DIR]` emulates the sysmodule. Point swkit at it with `--host 127.0.0.1 --port 16000`. `python -m unittest discover -s tests` runs the suite.
 
 ## 11. Session checklist
 

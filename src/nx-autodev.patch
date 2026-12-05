@@ -1,3 +1,17 @@
+diff --git a/sys-botbase/Makefile b/sys-botbase/Makefile
+index f6744e0..cce234c 100644
+--- a/sys-botbase/Makefile
++++ b/sys-botbase/Makefile
+@@ -7,7 +7,8 @@ endif
+ TOPDIR ?= $(CURDIR)
+ include $(DEVKITPRO)/libnx/switch_rules
+ 
+-TARGET		:=	sys-botbase
++TARGET		:=	nx-autodev
++CONFIG_JSON	:=	sys-botbase.json
+ BUILD		:=	build
+ SOURCES		:=	source
+ DATA		:=	data
 diff --git a/sys-botbase/source/args.c b/sys-botbase/source/args.c
 index 8f907d9..957ac5a 100644
 --- a/sys-botbase/source/args.c
@@ -47,7 +61,7 @@ index 8f907d9..957ac5a 100644
  }
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..d665ded
+index 0000000..830d72d
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
 @@ -0,0 +1,1080 @@
@@ -1327,7 +1341,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..6157ba5 100644
+index 92e6283..3a62936 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -1495,7 +1509,7 @@ index 92e6283..6157ba5 100644
 +        }
 +        // 0.3.1: share the kit's persistent sdmc mount (0.3.0 mounted again here and failed with 0x559 after any file command)
 +        if (!ax_sd()) { printf("[reboot] sdmc mount failed, aborting\n"); return 0; }
-+        printf("[reboot] sys-botbase rebootTo entry=%d list=%d%s%s\n", r_entry, r_list, r_dry ? " dry" : "", r_nounlock ? " nounlock" : "");
++        printf("[reboot] nx-autodev rebootTo entry=%d list=%d%s%s\n", r_entry, r_list, r_dry ? " dry" : "", r_nounlock ? " nounlock" : "");
 +        fflush(stdout);
 +        int issued = reboot_run(r_entry, r_list, r_kip, r_dry, r_hw, r_nounlock, r_payload, r_nandany, r_chainok);
 +        if (issued) { ax_sd_ok = 0; printf("[reboot] reboot call issued, console still running\n"); }   // reboot_run unmounted sdmc
@@ -1975,11 +1989,11 @@ index 92e6283..6157ba5 100644
  }
 diff --git a/sys-botbase/source/reboot_core.h b/sys-botbase/source/reboot_core.h
 new file mode 100644
-index 0000000..cfd659f
+index 0000000..846efb6
 --- /dev/null
 +++ b/sys-botbase/source/reboot_core.h
 @@ -0,0 +1,362 @@
-+// reboot_core.h - reboot logic of the custom sys-botbase build
++// reboot_core.h - reboot logic of the nx-autodev sysmodule
 +// ("rebootTo" command, no applet launch needed). Nothing on the SD is modified except the
 +// optional sdmc:/config/nx-autodev/unlock_once flag. Caller must have fsdevMountSdmc()'d. Formats follow hekate's public source (boot config ini, RTC reboot reason).
 +#ifndef REBOOT_CORE_H
@@ -2194,7 +2208,7 @@ index 0000000..cfd659f
 +}
 +
 +
-+// unlock-once flag: the custom sys-botbase presses A on the HOME lock screen once after the next boot
++// unlock-once flag: the nx-autodev sysmodule presses A on the HOME lock screen once after the next boot
 +// when sdmc:/config/nx-autodev/unlock_once exists (it deletes the flag first). Written only when every reboot check has passed.
 +static void write_unlock_flag(int nounlock) {
 +    if (nounlock) { printf("[reboot] nounlock=1: no unlock_once flag\n"); return; }
@@ -2342,3 +2356,14 @@ index 0000000..cfd659f
 +}
 +#endif
 \ No newline at end of file
+diff --git a/sys-botbase/sys-botbase.json b/sys-botbase/sys-botbase.json
+index ef0508a..646ee5d 100644
+--- a/sys-botbase/sys-botbase.json
++++ b/sys-botbase/sys-botbase.json
+@@ -1,5 +1,5 @@
+ {
+-    "name": "sys-botbase",
++    "name": "nx-autodev",
+     "program_id": "0x430000000000000B",
+     "program_id_range_min": "0x430000000000000B",
+     "program_id_range_max": "0x430000000000000B",

@@ -1,4 +1,4 @@
-"""Offline tests: swkit against tools/mock_botbase.py.  Run: python -m unittest discover -s tests"""
+"""Offline tests: swkit against tools/mock_autodev.py.  Run: python -m unittest discover -s tests"""
 import contextlib
 import io
 import json
@@ -10,7 +10,7 @@ from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
-import mock_botbase  # noqa: E402
+import mock_autodev  # noqa: E402
 import swkit  # noqa: E402
 
 DATA = os.path.join(HERE, "data")
@@ -89,7 +89,7 @@ class KitBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
-        cls.srv, cls.port = mock_botbase.start_in_thread(sd=os.path.join(cls.tmp, "sd"))
+        cls.srv, cls.port = mock_autodev.start_in_thread(sd=os.path.join(cls.tmp, "sd"))
         os.makedirs(os.path.join(cls.tmp, "sd"), exist_ok=True)
         cls.env = {"SWITCH_KIT_STATE": os.path.join(cls.tmp, "state"), "SWITCH_OWNER": "tester"}
         cls.base = ["--host", "127.0.0.1", "--port", str(cls.port)]
@@ -134,15 +134,15 @@ class KitTest(KitBase):
         self.assertEqual(rc, swkit.EXIT_TIMEOUT, r)
 
     def test_inputs(self):
-        mock_botbase.State.inputs.clear()
+        mock_autodev.State.inputs.clear()
         for a in (["press", "B"], ["press", "A", "--with-held", "R", "--hold", "10"], ["press", "ZR", "--times", "3", "--gap", "10"],
                   ["stick", "LEFT", "0", "32767", "--ms", "10"], ["touch", "100", "200"], ["touch", "1", "1", "50", "50"]):
             rc, r = self.sw(*a)
             self.assertEqual(rc, 0, (a, r))
-        self.assertIn("press R", mock_botbase.State.inputs)
-        self.assertIn("release R", mock_botbase.State.inputs)
-        self.assertIn("setStick LEFT 0 0", mock_botbase.State.inputs)
-        self.assertEqual(mock_botbase.State.inputs.count("click ZR"), 3)
+        self.assertIn("press R", mock_autodev.State.inputs)
+        self.assertIn("release R", mock_autodev.State.inputs)
+        self.assertIn("setStick LEFT 0 0", mock_autodev.State.inputs)
+        self.assertEqual(mock_autodev.State.inputs.count("click ZR"), 3)
 
     def test_rejects_bad_input(self):
         rc, r = self.sw("touch", "5000", "1")
@@ -183,35 +183,35 @@ class KitTest(KitBase):
 
     def test_launch_tile(self):
         rgb = open(os.path.join(DATA, "screens", "light_home_tile1.rgb"), "rb").read()
-        mock_botbase.State.grid = (160, 90, rgb)
-        mock_botbase.State.inputs = []
+        mock_autodev.State.grid = (160, 90, rgb)
+        mock_autodev.State.inputs = []
         try:
             rc, r = self.sw("launch", "--tile", "0")   # wrong tile selected: refused on the console, nothing pressed
             self.assertEqual(rc, swkit.EXIT_REFUSED, r)
             self.assertIn("tile 0", r["error"])
-            self.assertEqual(mock_botbase.State.inputs, [])
+            self.assertEqual(mock_autodev.State.inputs, [])
             rc, r = self.sw("launch", "--tile", "1")
             self.assertEqual(rc, 0, r)
             self.assertEqual((r["title_id"], r["override"]), ("0100000000010000", True))
             rc, r = self.sw("launch", "--tile", "1")   # an application runs now
             self.assertEqual(rc, swkit.EXIT_REFUSED, r)
         finally:
-            mock_botbase.State.grid, mock_botbase.State.title = None, ""
+            mock_autodev.State.grid, mock_autodev.State.title = None, ""
 
     def test_launch_title(self):
         rgb = open(os.path.join(DATA, "screens", "light_home_tile1.rgb"), "rb").read()
-        mock_botbase.State.grid = (160, 90, rgb)
-        mock_botbase.State.inputs = []
+        mock_autodev.State.grid = (160, 90, rgb)
+        mock_autodev.State.inputs = []
         try:
             rc, r = self.sw("launch", "--title", "01000000000F0000")   # not installed: nothing pressed
             self.assertEqual(rc, swkit.EXIT_REFUSED, r)
-            self.assertEqual(mock_botbase.State.inputs, [])
+            self.assertEqual(mock_autodev.State.inputs, [])
             # ns index 1 = tile 1 (already selected, no moves); the mock starts 0100000000010000 -> mismatch reported
             rc, r = self.sw("launch", "--title", "0100000000020000")
             self.assertEqual(rc, swkit.EXIT_ERR, r)
             self.assertIn("not 0100000000020000", r["error"])
         finally:
-            mock_botbase.State.grid, mock_botbase.State.title = None, ""
+            mock_autodev.State.grid, mock_autodev.State.title = None, ""
 
     def test_sysinfo(self):
         rc, r = self.sw("sysinfo")
@@ -380,7 +380,7 @@ class KitTest(KitBase):
         rgb = bytearray(160 * 90 * 3)
         for y in range(45):        # top half white
             rgb[y * 480:(y + 1) * 480] = b"\xff" * 480
-        mock_botbase.State.grid = (160, 90, bytes(rgb))
+        mock_autodev.State.grid = (160, 90, bytes(rgb))
         try:
             heat = os.path.join(self.tmp, "heat.png")
             rc, r = self.sw("diff", ref, "--heatmap", heat, "--fail")
@@ -390,7 +390,7 @@ class KitTest(KitBase):
             rc, r = self.sw("diff", ref, "--mask", "0,0,1280,360")   # mask the changed half
             self.assertEqual((rc, r["match"], r["compared_px"]), (0, True, 160 * 45), r)
         finally:
-            mock_botbase.State.grid = None
+            mock_autodev.State.grid = None
 
     def test_png_read_resample(self):
         rgb = bytes((x * 3 + y) % 256 for y in range(9) for x in range(16 * 3))
@@ -555,7 +555,7 @@ class KitTest(KitBase):
         open(nsp, "wb").write(b"NOPE" + bytes(5000))
         rc, r = self.sw("install-sysmodule", nsp)
         self.assertEqual(rc, swkit.EXIT_USAGE, r)
-        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "sd", "atmosphere", "contents", swkit.SYSBOTBASE_TID, "exefs.nsp")))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "sd", "atmosphere", "contents", swkit.KIT_TID, "exefs.nsp")))
 
     def test_reboot_dry(self):
         rc, r = self.sw("reboot", "--entry", "1", "--dry")
@@ -783,7 +783,7 @@ class MuxTest(unittest.TestCase):
             p.communicate()
 
     def test_run_through_mux(self):
-        srv, port = mock_botbase.start_in_thread()
+        srv, port = mock_autodev.start_in_thread()
         fake = os.path.join(self.tmp, "fake_nxlink.py")
         open(fake, "w").write(FAKE_NXLINK)
         nro = os.path.join(self.tmp, "app.nro")
@@ -806,7 +806,7 @@ class MuxTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.env["SWITCH_KIT_STATE"], "nxmux", "127.0.0.1.target")))
 
     def test_run_stdio_none_still_uses_s(self):
-        srv, port = mock_botbase.start_in_thread()
+        srv, port = mock_autodev.start_in_thread()
         fake = os.path.join(self.tmp, "fake_nxlink2.py")
         open(fake, "w").write(FAKE_NXLINK.replace("import os,", "import os, json,").replace(
             'print("Sending', 'open(os.environ["FAKE_ARGS"], "w").write(" ".join(sys.argv[1:]))\nprint("Sending'))
@@ -867,8 +867,8 @@ class DevAidsTest(KitBase):
     """0.5.0: telemetry, doctor, wake, macros, crash symbolization, multi-console fan-out (against the mock)."""
 
     def setUp(self):
-        mock_botbase.State.grid, mock_botbase.State.title, mock_botbase.State.inputs = None, "", []
-        mock_botbase.State.sleep_handheld = 5
+        mock_autodev.State.grid, mock_autodev.State.title, mock_autodev.State.inputs = None, "", []
+        mock_autodev.State.sleep_handheld = 5
 
     def test_perf(self):
         rc, r = self.sw("perf", "--every", "0.1", "--duration", "0.35", "--out", os.path.join(self.tmp, "p.csv"))
@@ -883,7 +883,7 @@ class DevAidsTest(KitBase):
         port = str(free_port())
         env = {"SWITCH_NXMUX_PORT": port}
         try:
-            mock_botbase.State.sleep_handheld = 2
+            mock_autodev.State.sleep_handheld = 2
             rc, r = self.sw("doctor", env=env)
             by = {c["check"]: c for c in r["checks"]}
             self.assertEqual(by["auto-sleep (handheld)"]["status"], "fail", r)
@@ -891,27 +891,27 @@ class DevAidsTest(KitBase):
             self.assertEqual(by["app output path"]["status"], "ok", by["app output path"])   # mock netTest really connects
             self.assertEqual(by["screen lock"]["status"], "info")
             self.assertFalse(r["ok"])
-            mock_botbase.State.sleep_handheld = 5
+            mock_autodev.State.sleep_handheld = 5
             rc, r = self.sw("doctor", "--no-net", env=env)
             self.assertTrue(r["ok"], [c for c in r["checks"] if c["status"] == "fail"])
         finally:
             run(["mux", "stop"], dict(self.env, **env))
 
     def test_wake(self):
-        mock_botbase.State.grid = (160, 90, open(os.path.join(DATA, "screens", "light_home_tile0.rgb"), "rb").read())
+        mock_autodev.State.grid = (160, 90, open(os.path.join(DATA, "screens", "light_home_tile0.rgb"), "rb").read())
         rc, r = self.sw("wake")
         self.assertEqual((rc, r["home_presses"], r["screen"]), (0, 0, "home"), r)
-        mock_botbase.State.grid = (160, 90, bytes(160 * 90 * 3))
+        mock_autodev.State.grid = (160, 90, bytes(160 * 90 * 3))
         rc, r = self.sw("wake", "--tries", "1")
         self.assertEqual(rc, swkit.EXIT_TIMEOUT, r)
-        self.assertIn("click HOME", mock_botbase.State.inputs)
+        self.assertIn("click HOME", mock_autodev.State.inputs)
 
     def test_macro_play(self):
         f = os.path.join(self.tmp, "m.txt")
         open(f, "w").write("# test\npress ZR 30\nwait 0.05\nstick LEFT 100 -200 20\ndown B\nup B\ntouch 10 20\n")
         rc, r = self.sw("macro", "play", f)
         self.assertEqual((rc, r["played"]), (0, 6), r)
-        ins = mock_botbase.State.inputs
+        ins = mock_autodev.State.inputs
         for want in ("press ZR", "release ZR", "setStick LEFT 100 -200", "setStick LEFT 0 0", "press B", "release B", "touch 10 20"):
             self.assertIn(want, ins)
         open(f, "w").write("press NOPE\n")
@@ -919,7 +919,7 @@ class DevAidsTest(KitBase):
         self.assertEqual(rc, swkit.EXIT_USAGE, r)
 
     def test_macro_record(self):
-        mock_botbase.State.input_seq = [(0, 0, 0), (1, 0, 0), (1, 0, 0), (1 | 512, 20000, 0), (0, 0, 0), (0, 0, 0, 2)]
+        mock_autodev.State.input_seq = [(0, 0, 0), (1, 0, 0), (1, 0, 0), (1 | 512, 20000, 0), (0, 0, 0), (0, 0, 0, 2)]
         f = os.path.join(self.tmp, "rec.txt")
         rc, r = self.sw("macro", "record", f, "--duration", "0.5", "--hz", "20")
         self.assertEqual(rc, 0, r)
@@ -945,26 +945,26 @@ class DevAidsTest(KitBase):
         self.assertIn("func_434ca8", r["backtrace"][0])   # LR: offset - 4 (call site)
 
     def test_settings_auto_sleep(self):
-        mock_botbase.State.sleep_handheld = 2
+        mock_autodev.State.sleep_handheld = 2
         try:
             rc, r = self.sw("settings")
             self.assertEqual((rc, r["auto_sleep"]), (0, "5m"), r)
             rc, r = self.sw("settings", "--auto-sleep", "never")
             self.assertEqual((rc, r["auto_sleep"]), (0, {"old": "5m", "new": "never"}), r)
-            self.assertEqual(mock_botbase.State.sleep_handheld, 5)
+            self.assertEqual(mock_autodev.State.sleep_handheld, 5)
         finally:
-            mock_botbase.State.sleep_handheld = 5
+            mock_autodev.State.sleep_handheld = 5
 
     def test_resources(self):
         rc, r = self.sw("resources")
         self.assertEqual((rc, r["system"]["sessions"]["cur"], r["warnings"]), (0, 500, []), r)
-        mock_botbase.State.sessions = 1170
+        mock_autodev.State.sessions = 1170
         try:
             rc, r = self.sw("doctor", "--no-net")
             by = {c["check"]: c for c in r["checks"]}
             self.assertEqual(by["kernel resources"]["status"], "warn", by["kernel resources"])
         finally:
-            mock_botbase.State.sessions = 500
+            mock_autodev.State.sessions = 500
 
     def test_fan_out(self):
         cj = os.path.join(self.tmp, "consoles_fan.json")
@@ -1011,14 +1011,14 @@ class DoTest(KitBase):
     def test_fail_runs_on_fail_and_returns_step_code(self):
         p = self.recipe("on-fail shot ${out}/fail.jpg\nscreen\nexpect screen=home\npress A\n")
         out = os.path.join(self.tmp, "do_fail")
-        mock_botbase.State.inputs = []
+        mock_autodev.State.inputs = []
         rc, r = self.sw("do", p, "--out", out)
         self.assertEqual(rc, 5, r)
         self.assertEqual(r["failed"]["line"], 3, r)
         self.assertIn("got dark", r["failed"]["error"])
         self.assertEqual(r["failed"]["on_fail"], ["L1 ok"])
         self.assertTrue(os.path.isfile(os.path.join(out, "fail.jpg")))
-        self.assertFalse(any(x.startswith("click") for x in mock_botbase.State.inputs))   # stopped before `press A`
+        self.assertFalse(any(x.startswith("click") for x in mock_autodev.State.inputs))   # stopped before `press A`
 
     def test_try_retry_and_vars(self):
         p = self.recipe("try rm nope/none.txt\nexpect ok=false\nretry 1 get ${missing_file} ${out}/x\n")
@@ -1028,7 +1028,7 @@ class DoTest(KitBase):
         self.assertEqual(r["done"], 2)
 
     def test_checked_before_anything_runs(self):
-        mock_botbase.State.inputs = []
+        mock_autodev.State.inputs = []
         for body, msg in (("press A\nlease take\n", "not allowed"), ("press A\nwait --screen home --nope 1\n", "unrecognized"),
                           ("press A\nshot ${undefined_var}/a.jpg\n", None), ("press A\ntail log.txt -f\n", "follow"),
                           ("press A\n--host 1.2.3.4 info\n", "global options"), ("press A\nexpect screen\n", "expect FIELD")):
@@ -1039,7 +1039,7 @@ class DoTest(KitBase):
                 continue
             self.assertEqual(rc, 2, (body, r))
             self.assertIn(msg, r["error"])
-        self.assertEqual([x for x in mock_botbase.State.inputs if x.startswith("click")], ["click A"])   # only the ${} case ran
+        self.assertEqual([x for x in mock_autodev.State.inputs if x.startswith("click")], ["click A"])   # only the ${} case ran
 
     def test_dry(self):
         rc, r = self.sw("do", self.recipe("screen\nhash\n"), "--dry")
@@ -1089,7 +1089,7 @@ class DoTest(KitBase):
         rc, r = self.sw("led", "slow")
         self.assertEqual(rc, 0, r)
         self.assertEqual((r["state"], r["set"]), ("slow", 1))
-        self.assertEqual(mock_botbase.State.led, "slow")
+        self.assertEqual(mock_autodev.State.led, "slow")
 
     def test_screen_settle(self):
         rc, r = self.sw("screen", "--settle", "2")
@@ -1102,7 +1102,7 @@ class AuthTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
-        cls.srv, cls.port = mock_botbase.start_in_thread(sd=os.path.join(cls.tmp, "sd"), token="tok-12345678")
+        cls.srv, cls.port = mock_autodev.start_in_thread(sd=os.path.join(cls.tmp, "sd"), token="tok-12345678")
         os.makedirs(os.path.join(cls.tmp, "sd"), exist_ok=True)
         cls.env = {"SWITCH_KIT_STATE": os.path.join(cls.tmp, "state"), "SWITCH_OWNER": "tester"}
         cls.base = ["--host", "127.0.0.1", "--port", str(cls.port)]
@@ -1191,11 +1191,11 @@ class McpTest(KitBase):
 
 class OldKitTest(KitBase):
     def tearDown(self):
-        mock_botbase.State.kit = "0.6.3"
+        mock_autodev.State.kit = "0.6.3"
         swkit._KIT.clear()
 
     def test_old_sysmodule_refused(self):
-        mock_botbase.State.kit = "0.6.1"
+        mock_autodev.State.kit = "0.6.1"
         swkit._KIT.clear()
         rc, r = self.sw("sysinfo")
         self.assertEqual(rc, swkit.EXIT_REFUSED, r)

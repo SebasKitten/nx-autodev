@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fake nx-autodev sysmodule for offline tests of scripts and agents (no console needed).
 
-  python mock_botbase.py [--port 6000] [--title TID] [--jpeg frame.jpg] [--sd DIR]
+  python mock_autodev.py [--port 6000] [--title TID] [--jpeg frame.jpg] [--sd DIR]
 
 Replies like the nx-autodev sysmodule (screenGrid / pixelAt / pixelPeekBin / sysinfo / fileList / fileGet /
 filePut / fileHash / fileDel / rebootCaps / `rebootTo ... dry`; paths use %XX escapes).
