@@ -50,7 +50,7 @@ new file mode 100644
 index 0000000..d665ded
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,1040 @@
+@@ -0,0 +1,1051 @@
 +// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
@@ -852,6 +852,17 @@ index 0000000..d665ded
 +        if (!pid) { printf("ERR no application started (picker presses %d; check the screen)\n", picks); return 1; }
 +        u64 tid = 0; pminfoGetProgramId(&tid, pid);
 +        printf("OK pid=%llu title=%016llx ms=%llu override=%d picker=%d picker_ms=%llu\n", (unsigned long long)pid, (unsigned long long)tid, (unsigned long long)started, holdR, picks, (unsigned long long)picker_ms);
++        return 1;
++    }
++    if (!strcmp(c, "appTiles")) {   // 0.6.8: application records in ns order (= HOME tile order, most recent first) -> "TILES n=<k> <tid> <tid> ..."
++        static NsApplicationRecord rec[12]; s32 n = 0;
++        if (R_FAILED(nsInitialize())) { printf("ERR ns unavailable\n"); return 1; }
++        Result rc = nsListApplicationRecord(rec, 12, 0, &n);
++        nsExit();
++        if (R_FAILED(rc)) { printf("ERR nsListApplicationRecord rc=0x%x\n", (unsigned)rc); return 1; }
++        printf("TILES n=%d", (int)n);
++        for (s32 i = 0; i < n; i++) printf(" %016llx", (unsigned long long)rec[i].application_id);
++        printf("\n");
 +        return 1;
 +    }
 +    if (!strcmp(c, "pixelPeekBin")) {

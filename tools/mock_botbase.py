@@ -188,6 +188,8 @@ class Handler(socketserver.StreamRequestHandler):
                 reply("PERF cpu_hz=1020000000 gpu_hz=768000000 emc_hz=1600000000 soc_mc=41500 pcb_mc=38250 battery=100 charger=1 "
                       "batt_ma=-850 batt_avg_ma=-830 batt_mv=4100 fuel_gauge=1 perf=0 launches=%d title=%s uptime=%d us=5800"
                       % (State.launches, (State.title or "0" * 16).lower(), int(time.time() - T0 + 600)))
+            elif cmd == "appTiles":   # 0.6.8: ns record order; tile 0 = the title launchTile starts in the mock
+                reply("TILES n=3 0100000000010000 0100000000020000 0100000000030000")
             elif cmd == "led":   # 0.6.8
                 if a and a[0] in ("off", "on", "slow", "fast", "triple"):
                     State.led = a[0]

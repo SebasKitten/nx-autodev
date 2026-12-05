@@ -198,6 +198,21 @@ class KitTest(KitBase):
         finally:
             mock_botbase.State.grid, mock_botbase.State.title = None, ""
 
+    def test_launch_title(self):
+        rgb = open(os.path.join(DATA, "screens", "light_home_tile1.rgb"), "rb").read()
+        mock_botbase.State.grid = (160, 90, rgb)
+        mock_botbase.State.inputs = []
+        try:
+            rc, r = self.sw("launch", "--title", "01000000000F0000")   # not installed: nothing pressed
+            self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+            self.assertEqual(mock_botbase.State.inputs, [])
+            # ns index 1 = tile 1 (already selected, no moves); the mock starts 0100000000010000 -> mismatch reported
+            rc, r = self.sw("launch", "--title", "0100000000020000")
+            self.assertEqual(rc, swkit.EXIT_ERR, r)
+            self.assertIn("not 0100000000020000", r["error"])
+        finally:
+            mock_botbase.State.grid, mock_botbase.State.title = None, ""
+
     def test_sysinfo(self):
         rc, r = self.sw("sysinfo")
         self.assertEqual((rc, r["hw"]), (0, "mariko"), r)
