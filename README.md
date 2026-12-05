@@ -81,11 +81,11 @@ Everything below is written for developers and AI agents that set up and drive c
 |---|---|
 | `sd/` | Drop-in SD files: `atmosphere/contents/430000000000000B/exefs.nsp` (+ `flags/boot2.flag`); the release zip holds the same files + `AGENTS.md` |
 | `AGENTS.md` | Guide for AI agents (setup, rules, loop, recovery) |
-| `src/` | Patch against upstream sys-botbase + [build instructions](src/BUILD.md) |
+| `src/` | Patch (`nx-autodev.patch`) against upstream sys-botbase + [build instructions](src/BUILD.md) |
 | `tools/swkit.py` | The CLI |
 | `tools/swkit_mcp.py` | MCP server: swkit as tools for AI agents (`claude mcp add nx-autodev -- python tools/swkit_mcp.py`) |
 | `tools/nxmux.py` | PC-wide nxlink stdio listener, routes app output per console (started by `swkit run`) |
-| `tools/mock_botbase.py` | Fake console for offline tests |
+| `tools/mock_autodev.py` | Fake console for offline tests |
 | `tools/nxbench/` | Small CPU / DRAM load NRO (cores 0-2, frame times) for overhead A/B tests; `crash` argument = deliberate crash for testing `run` |
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
@@ -287,4 +287,4 @@ Without a token the service is open to the LAN. Files in `sdmc:/config/nx-autode
 | `setSleep`, `fileGet off= max=` | Auto-Sleep switch for unattended use; reading the end of a growing log. |
 
 ### Licence and attribution
-Based on [sys-botbase](https://github.com/olliz0r/sys-botbase) by olliz0r and contributors, commit `45b6a6419624ed1a1f34aabc9f37336d5f130e61` (v2.5), GPL-3.0. This repository (binary, patch, tools, tests, docs) is GPL-3.0; see [LICENSE](LICENSE). Corresponding source = upstream commit + `src/sys-botbase-v2.5-lowmem.patch`. hekate boot-config / RTC reboot-reason formats follow hekate's public source.
+Based on [sys-botbase](https://github.com/olliz0r/sys-botbase) by olliz0r and contributors, commit `45b6a6419624ed1a1f34aabc9f37336d5f130e61` (v2.5), GPL-3.0. This repository (binary, patch, tools, tests, docs) is GPL-3.0; see [LICENSE](LICENSE). Corresponding source = upstream commit + `src/nx-autodev.patch`. hekate boot-config / RTC reboot-reason formats follow hekate's public source.
