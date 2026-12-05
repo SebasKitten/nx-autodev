@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.8 (unreleased, 2026-12-05)
+Sysmodule built (`exefs.nsp` SHA-256 `4F3BC993F3B6BEDF8D44E2148EC5BA76613E1343EF62AA503639BB726733BCF9`); not yet run on a console. 85/85 offline tests.
+- `perfStat` no longer reads the MAX17050 fuel gauge over raw i2c by default (split transactions share the bus with ptm / psm; a ptm fatal 2011-0102 was seen during 1 Hz polling). Battery voltage now comes from psm (`psmGetBatteryChargeInfoFields`); current (`batt_ma`, `batt_avg_ma`) is 0 with `fuel_gauge=0` unless `sdmc:/config/nx-autodev/allow_fuelgauge` exists.
+- New sysmodule command `led off|on|slow|fast|triple` and `swkit led <state>`: the HOME-button LED as a status light (suggested: fast = transfer, slow = test running, triple = needs attention, off = idle). Needs a controller with a HOME LED; no input is sent, no lease needed. Requires sysmodule 0.6.8.
+- swkit: a console that times out, drops the connection or answers `ERR busy` to `rebootCaps` is reported as busy (exit 3) and no longer as "not the nx-autodev sysmodule (stock sys-botbase ...)"; the wrong answer was cached for the whole process. Seen when a second client was clipping.
+- `swkit screen --settle S`: re-reads until two frames agree on class, tile and image (dhash ≤ 6), for up to S s; result has `settled` and `reads`. Use it before acting on `dialog`: a launch-splash frame fading over hbmenu was read as a dialog.
+
 ## 0.6.7 (2026-12-03)
 Tested against the mock sysmodule only (82/82 offline tests); not yet run on a console. swkit only; the sysmodule stays at 0.6.6 (`exefs.nsp` SHA-256 `955A58A141DD941FED0D0AF5CF558019881B0F874C378DC5516153ADC1B7B6C4`). Fewer tokens for agents that repeat the same console work:
 - `swkit do STEPS.txt`: a step file of swkit commands plus `set` / `sleep` / `retry` / `try` / `expect` / `save` / `keep` / `on-fail` and `${vars}` (`--var`, built-in `${out}` / `${console}` / `${ts}`). Every step is checked before anything runs (exit 2, nothing touched; `--dry` checks only). The lease is taken once, and only when a step sends input, so read-only files (e.g. `clip`) run beside another owner's lease. One result: `ok`, `done`, `kept`, `files`, `failed` (line, step, error, code, on-fail results); exit code = the failed step's code. `--trace` adds one line per step.

@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.6.7"
+VERSION = "0.6.8"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
@@ -228,18 +228,26 @@ def caps(conn: Conn) -> dict:
     if key in _KIT:
         return _KIT[key]
     out = {"kit": False, "kit_version": None, "ver": (0,), "uptime": None, "auth": None, "memory": None, "version": None}
-    conn.send("rebootCaps")
+    # 0.6.8: only a real non-kit reply means "not nx-autodev". A timeout, a dropped connection (client cap: a 4th client
+    # drops the least recently active one) or a busy reply used to be cached as kit False, so a console busy with
+    # another client (clip loop) was reported as "stock sys-botbase". Those now raise EXIT_BUSY and are not cached.
     try:
-        ln = conn.line(timeout=2)
-        _need_auth(ln)
-        if is_kit_caps(ln):
-            kv = parse_kv(ln)
-            out.update(kit=True, kit_version=str(kv.get("kit")), ver=_ver(kv.get("kit")), auth=kv.get("auth"),
-                       memory=kv.get("memory"), uptime=kv.get("uptime") if isinstance(kv.get("uptime"), int) else None)
+        conn.send("rebootCaps")
+        ln = conn.line(timeout=4)
+    except (SwkitError, OSError) as e:
+        raise SwkitError(f"console did not answer rebootCaps ({e}); busy with other clients (max 3) or a long "
+                         f"command? retry", EXIT_BUSY)
+    _need_auth(ln)
+    if ln.startswith("ERR busy"):
+        raise SwkitError(f"console busy: {ln}", EXIT_BUSY)
+    if is_kit_caps(ln):
+        kv = parse_kv(ln)
+        out.update(kit=True, kit_version=str(kv.get("kit")), ver=_ver(kv.get("kit")), auth=kv.get("auth"),
+                   memory=kv.get("memory"), uptime=kv.get("uptime") if isinstance(kv.get("uptime"), int) else None)
+        try:
             out["version"] = conn.query("getVersion")
-    except SwkitError as e:
-        if e.code == EXIT_REFUSED:
-            raise
+        except SwkitError:
+            pass
     _KIT[key] = out
     return out
 
@@ -944,13 +952,31 @@ def cmd_pixel(cfg, args):
 
 
 def cmd_screen(cfg, args):
+    settle = getattr(args, "settle", 0) or 0
     with Conn(cfg["host"], cfg["port"], timeout=20) as c:
         t = time.perf_counter()
         w, h, rgb = grab_grid(c)
+        st, hs = classify(w, h, rgb), dhash(w, h, rgb)
+        reads, settled = 1, None
+        if settle > 0:
+            # 0.6.8: a transition frame (launch splash fading over hbmenu) can classify as `dialog`. Re-read until two
+            # frames in a row agree on class + tile and look the same (dhash distance <= 6), for at most `settle` s.
+            settled, end = False, time.monotonic() + settle
+            while time.monotonic() < end:
+                time.sleep(0.3)
+                w, h, rgb = grab_grid(c)
+                st2, hs2 = classify(w, h, rgb), dhash(w, h, rgb)
+                reads += 1
+                same = (st2["screen"], st2.get("tile")) == (st["screen"], st.get("tile")) and hamming(hs, hs2) <= 6
+                st, hs = st2, hs2
+                if same:
+                    settled = True
+                    break
         tid = title_id(c)
         ms = (time.perf_counter() - t) * 1000
-    st = classify(w, h, rgb)
-    out = {"ok": True, **st, "title_id": tid, "hash": dhash(w, h, rgb), "ms": round(ms, 1)}
+    out = {"ok": True, **st, "title_id": tid, "hash": hs, "ms": round(ms, 1)}
+    if settle > 0:
+        out.update(settled=settled, reads=reads)
     if args.output:
         Path(args.output).write_bytes(png_bytes(w, h, rgb, 4))
         out["file"] = str(Path(args.output).resolve())
@@ -2391,6 +2417,22 @@ def cmd_resources(cfg, args):
     return {"ok": True, **r, "warnings": res_warnings(r)}
 
 
+LED_STATES = ("off", "on", "slow", "fast", "triple")
+
+
+def cmd_led(cfg, args):
+    """HOME-button LED as a status light (sysmodule 0.6.8+): fast = transfer, slow = test running, triple = needs
+    attention, off = idle. Needs a right Joy-Con or Pro Controller; no input is sent, so no lease is needed."""
+    with Conn(cfg["host"], cfg["port"], need=None) as c:
+        require_kit(c, (0, 6, 8))
+        r = c.query(f"led {args.state}", timeout=5)
+    if not r.startswith("OK"):
+        raise SwkitError(f"led: {r}")
+    kv = parse_kv(r)
+    return {"ok": True, "state": args.state, "pads": kv.get("pads"), "set": kv.get("set"),
+            **({"warning": "no controller with a HOME LED attached"} if not kv.get("set") else {})}
+
+
 def cmd_settings(cfg, args):
     """Show the settings that matter for unattended use; --auto-sleep / --docked-sleep change Auto-Sleep (a console
     setting: agents ask the user first). Prints the old values so they can be restored."""
@@ -3239,6 +3281,8 @@ def build_parser():
     p.add_argument("coords", type=int, nargs="+")
     p = sp.add_parser("screen", help="classify the current screen (home/tile, hbmenu, dialog, error, start, lock3, picker, dark, other)")
     p.add_argument("--output", help="also save the grid as PNG")
+    p.add_argument("--settle", type=float, default=0, metavar="S",
+                   help="re-read until two frames agree (class, tile, image) for up to S s; use before acting on `dialog`")
     sp.add_parser("hash", help="64-bit difference hash of the screen")
     p = sp.add_parser("wait", help="wait for a screen class, a hash match, or any change")
     p.add_argument("--screen")
@@ -3361,6 +3405,8 @@ def build_parser():
     p.add_argument("--duration", type=float, default=10.0)
     p.add_argument("--out", help="CSV file (default: <state>/perf/...)")
     sp.add_parser("resources", help="kernel resources in use: System group (sessions, events, threads, memory) + applet pool")
+    p = sp.add_parser("led", help="HOME-button LED status light: off | on | slow (test) | fast (transfer) | triple (attention)")
+    p.add_argument("state", choices=LED_STATES)
     p = sp.add_parser("settings", help="show unattended-use settings; --auto-sleep never disables Auto-Sleep (ask the user first)")
     p.add_argument("--auto-sleep", help="handheld Auto-Sleep: " + " | ".join(HANDHELD_PLANS) + " (or a raw value 0-7)")
     p.add_argument("--docked-sleep", help="docked (TV) Auto-Sleep: " + " | ".join(CONSOLE_PLANS) + " (or a raw value 0-7)")
@@ -3426,7 +3472,7 @@ COMMANDS = {
     "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "setup": cmd_setup, "install-sysmodule": cmd_install,
     "bench": cmd_bench, "mux": cmd_mux, "perf": cmd_perf, "doctor": cmd_doctor, "wake": cmd_wake, "symbolize": cmd_symbolize,
     "macro": cmd_macro, "clip": cmd_clip, "diff": cmd_diff, "settings": cmd_settings, "resources": cmd_resources,
-    "do": cmd_do,
+    "do": cmd_do, "led": cmd_led,
 }
 NO_CONSOLE = ("mux", "symbolize")
 

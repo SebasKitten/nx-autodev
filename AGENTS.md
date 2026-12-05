@@ -50,7 +50,7 @@ Inputs have no acknowledgement. `"ok": true` on an input only means the sysmodul
 |---|---|
 | `home` (+`tile`) | HOME menu; `tile` = selected game tile, or null |
 | `hbmenu` | homebrew menu |
-| `dialog` | dimmed screen with a box: NetLoader, close prompt, Sleep prompt |
+| `dialog` | dimmed screen with a box: NetLoader, close prompt, Sleep prompt. Confirm with `screen --settle 2` before acting: a transition frame can look like one |
 | `error` | "The software was closed because an error occurred." (crash); A closes it |
 | `start` | "Press A" lock screen after boot / wake |
 | `lock3` | Screen Lock: "press the same button three times" |

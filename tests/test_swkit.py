@@ -1070,6 +1070,18 @@ class DoTest(KitBase):
         rc, r = self.sw("ls", "", env={"SWITCH_BRIEF": "1"})
         self.assertIsInstance(r["entries"], str)
 
+    def test_led(self):
+        rc, r = self.sw("led", "slow")
+        self.assertEqual(rc, 0, r)
+        self.assertEqual((r["state"], r["set"]), ("slow", 1))
+        self.assertEqual(mock_botbase.State.led, "slow")
+
+    def test_screen_settle(self):
+        rc, r = self.sw("screen", "--settle", "2")
+        self.assertEqual(rc, 0, r)
+        self.assertTrue(r["settled"], r)
+        self.assertEqual(r["reads"], 2)
+
 
 class AuthTest(unittest.TestCase):
     @classmethod
@@ -1116,6 +1128,20 @@ class UnreachableTest(unittest.TestCase):
         s = so.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()   # nothing listens there
         rc, r = run(["--host", "127.0.0.1", "--port", str(port), "info"], {"SWITCH_KIT_STATE": tempfile.mkdtemp()})
         self.assertEqual(rc, swkit.EXIT_UNREACHABLE, r)
+
+    def test_silent_console_is_busy_not_stock(self):
+        # 0.6.8: a console that accepts but doesn't answer rebootCaps (busy with other clients) was reported as
+        # "not the nx-autodev sysmodule (stock sys-botbase ...)"
+        import socket as so, threading
+        srv = so.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(4); port = srv.getsockname()[1]
+        held = []
+        threading.Thread(target=lambda: [held.append(srv.accept()) for _ in range(4)], daemon=True).start()
+        try:
+            rc, r = run(["--host", "127.0.0.1", "--port", str(port), "sysinfo"], {"SWITCH_KIT_STATE": tempfile.mkdtemp()})
+        finally:
+            srv.close()
+        self.assertEqual(rc, swkit.EXIT_BUSY, r)
+        self.assertNotIn("stock", r["error"])
 
 
 class McpTest(KitBase):
