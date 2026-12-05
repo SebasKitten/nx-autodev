@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.6.8"
+VERSION = "0.6.9"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 SYSBOTBASE_TID = "430000000000000B"
@@ -2459,14 +2459,14 @@ def cmd_resources(cfg, args):
     return {"ok": True, **r, "warnings": res_warnings(r)}
 
 
-LED_STATES = ("off", "on", "slow", "fast", "triple")
+LED_STATES = ("auto", "off", "on", "slow", "fast", "triple")
 
 
 def cmd_led(cfg, args):
     """HOME-button LED as a status light (sysmodule 0.6.8+): fast = transfer, slow = test running, triple = needs
     attention, off = idle. Needs a right Joy-Con or Pro Controller; no input is sent, so no lease is needed."""
     with Conn(cfg["host"], cfg["port"], need=None) as c:
-        require_kit(c, (0, 6, 8))
+        require_kit(c, (0, 6, 9) if args.state == "auto" else (0, 6, 8))
         r = c.query(f"led {args.state}", timeout=5)
     if not r.startswith("OK"):
         raise SwkitError(f"led: {r}")
@@ -3447,7 +3447,8 @@ def build_parser():
     p.add_argument("--duration", type=float, default=10.0)
     p.add_argument("--out", help="CSV file (default: <state>/perf/...)")
     sp.add_parser("resources", help="kernel resources in use: System group (sessions, events, threads, memory) + applet pool")
-    p = sp.add_parser("led", help="HOME-button LED status light: off | on | slow (test) | fast (transfer) | triple (attention)")
+    p = sp.add_parser("led", help="HOME-button LED. The console runs it by itself (0.6.9: fast blink = transfer, slow fade = "
+                                       "PC activity, off = idle); a state here pins it until `led auto`")
     p.add_argument("state", choices=LED_STATES)
     p = sp.add_parser("settings", help="show unattended-use settings; --auto-sleep never disables Auto-Sleep (ask the user first)")
     p.add_argument("--auto-sleep", help="handheld Auto-Sleep: " + " | ".join(HANDHELD_PLANS) + " (or a raw value 0-7)")
