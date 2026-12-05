@@ -191,11 +191,11 @@ class Handler(socketserver.StreamRequestHandler):
             elif cmd == "appTiles":   # 0.6.8: ns record order; tile 0 = the title launchTile starts in the mock
                 reply("TILES n=3 0100000000010000 0100000000020000 0100000000030000")
             elif cmd == "led":   # 0.6.8
-                if a and a[0] in ("auto", "off", "on", "slow", "fast", "triple"):
+                if a and a[0] in ("auto", "off", "on", "slow", "fast", "triple", "game", "attention"):
                     State.led = a[0]
                     reply("OK led=%s pads=1 set=1" % a[0])
                 else:
-                    reply("ERR led off|on|slow|fast|triple")
+                    reply("ERR led auto|off|on|slow|fast|triple|game|attention")
             elif cmd == "sysCheck":
                 reply("CHECK sleep_handheld=%d sleep_console=%d screen_lock=1 theme=0 sd_free=50000000000 sd_total=128000000000 "
                       "launches=%d uptime=%d" % (State.sleep_handheld, State.sleep_console, State.launches, int(time.time() - T0 + 600)))
