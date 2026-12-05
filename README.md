@@ -131,8 +131,10 @@ swkit doctor [--no-net] [--launch-warn N]    one report: reachability, sysmodule
 swkit screen [--settle S]                    home(+tile) | hbmenu | dialog | error | start | lock3 | picker | dark | other
                                              (--settle: two matching frames first; use before acting on dialog)
 swkit launch --title 0100XXXXXXXXXXXX       find the title's HOME tile (0-5), select it, launch (R held -> hbmenu), verify title
-swkit led auto|off|on|slow|fast|triple       HOME-button LED; automatic on the console since 0.6.9 (fast blink = transfer,
-                                             slow fade = PC activity, off = idle); a state pins it until `led auto`
+swkit led [auto|off|on|slow|fast|triple|game|attention]
+                                             HOME-button LED; automatic since 0.6.9 (fast blink = transfer, slow fade =
+                                             PC commands, 200 ms blip every 2 s = app running, off = idle); attention =
+                                             operator must act on the console; a state pins it until `led auto`
 swkit wake [--unlock]                        HOME presses until the screen is lit (closes the crash dialog with A);
                                              --unlock also passes Start / Screen Lock
 swkit shot out.jpg | grid out.png | pixel X Y ... | hash

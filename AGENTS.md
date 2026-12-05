@@ -71,6 +71,7 @@ Timing: a command takes ~10 ms, `screen` ~60 ms, `shot` ~65 ms. Poll no faster t
 - An ALERT file (exit 3, `alert: true`) means an automatic recovery failed: stop and ask a human. Clear it only when the user says so (`swkit alert --clear`).
 - Reboot only after `swkit reboot --dry` showed the right entry and `GUARD ok`. Exit 10 means a guard refused (wrong NAND, stock entry, missing kip, Erista reboot chain): report it. Don't override with `--nand-any` / `--chain-ok` without the user's OK.
 - No memory peek/poke: it is disabled unless the user created `config/nx-autodev/allow_memory`, and you must not enable it.
+- When the user must do something on the console that you must not (clock / OC changes, console settings, SD deletes, a dialog only they may answer): `swkit led attention`, tell them what to do, then `swkit led auto` once it is done.
 - No `--force` writes (system folders, boot files, `config/nx-autodev/`) except a sysmodule update or a setting the user asked for. No `--force` reads of `Nintendo/`, `emummc/`, `backup/` unless asked.
 - Deleting: `rm` removes one file or one empty folder, never recursively. `sync --delete` only touches files under its target folder, refuses top-level folders (`switch`, the SD root) and refuses to remove more than half of a folder's files (more than 20); run `--dry` first and never pass `--force` to get past those checks without the user's OK.
 - Changing console settings (`swkit settings --auto-sleep ...`): only after the user agreed; report the old value.
