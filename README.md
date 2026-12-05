@@ -90,7 +90,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.6.8`: `exefs.nsp` SHA-256 `4F3BC993F3B6BEDF8D44E2148EC5BA76613E1343EF62AA503639BB726733BCF9` (idle: ~0.5 thread wakes/s with an application running). swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.6.8`: `exefs.nsp` SHA-256 `A9E544A5A38A853851C36A568887EB5C3CC905FBA21630863DD2F7F740FC6D66` (idle: ~0.5 thread wakes/s with an application running). swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy the release zip's `atmosphere/` (or this repo's `sd/` contents) to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -130,6 +130,7 @@ swkit doctor [--no-net] [--launch-warn N]    one report: reachability, sysmodule
                                              SD space, launches since boot, reboot plan, lease, nxlink, console -> PC stdio path
 swkit screen [--settle S]                    home(+tile) | hbmenu | dialog | error | start | lock3 | picker | dark | other
                                              (--settle: two matching frames first; use before acting on dialog)
+swkit launch --title 0100XXXXXXXXXXXX       find the title's HOME tile (0-5), select it, launch (R held -> hbmenu), verify title
 swkit led off|on|slow|fast|triple            HOME-button LED status light (sysmodule 0.6.8+, no lease)
 swkit wake [--unlock]                        HOME presses until the screen is lit (closes the crash dialog with A);
                                              --unlock also passes Start / Screen Lock

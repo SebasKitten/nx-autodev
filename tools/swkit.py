@@ -270,6 +270,29 @@ def require_kit(conn: Conn, need=MIN_KIT):
     return cp
 
 
+def app_tiles(conn) -> list:
+    """0.6.8 appTiles: installed titles in ns record order (most recent first; HOME shows them in this order)."""
+    r = conn.query("appTiles", timeout=5)
+    if not r.startswith("TILES"):
+        raise SwkitError(f"appTiles: {r}")
+    return [t.upper() for t in r.split()[2:]]
+
+
+def select_tile(conn, tile) -> int:
+    """Move the HOME selection to `tile` with DLEFT / DRIGHT, checking the screen after every press. Returns presses."""
+    moves = 0
+    for _ in range(12):
+        st = classify(*grab_grid(conn))
+        if st["screen"] != "home" or st.get("tile") is None:
+            raise SwkitError(f"not on HOME with a tile selected (screen {st['screen']}); no input sent", EXIT_NOT_HOME, screen=st)
+        if st["tile"] == tile:
+            return moves
+        press(conn, "DRIGHT" if st["tile"] < tile else "DLEFT")
+        moves += 1
+        time.sleep(0.35)
+    raise SwkitError(f"could not select tile {tile}", EXIT_ERR)
+
+
 def launch_tile(conn, tile, override=True) -> dict:
     """Sysmodule launchTile: the console checks HOME + tile itself, holds R (title override) and presses A, then waits
     for the application process. Raises EXIT_REFUSED with the console's reason; nothing is pressed then."""
@@ -2116,10 +2139,29 @@ def cmd_run(cfg, args):
 def cmd_launch(cfg, args):
     check_alert(cfg, args)
     check_lease(cfg, args)
+    want = (getattr(args, "title", None) or "").upper()
+    if want and args.tile is not None:
+        raise SwkitError("give --tile or --title, not both", EXIT_USAGE)
+    if want and not re.fullmatch(r"[0-9A-F]{16}", want):
+        raise SwkitError("--title wants a 16-digit hex title id", EXIT_USAGE)
     tile = args.tile if args.tile is not None else cfg.get("tile", 0)
     with Conn(cfg["host"], cfg["port"], timeout=20) as c:
+        extra = {}
+        if want:
+            require_kit(c, (0, 6, 8))
+            tiles = app_tiles(c)
+            if want not in tiles:
+                raise SwkitError(f"title {want} is not installed (ns records: {len(tiles)})", EXIT_REFUSED, tiles=tiles)
+            tile = tiles.index(want)
+            if tile > 5:
+                raise SwkitError(f"title {want} is HOME tile {tile}; only tiles 0-5 can be launched (start it once by hand "
+                                 f"so it moves to the front)", EXIT_REFUSED)
+            extra["moves"] = select_tile(c, tile)
         res = launch_tile(c, tile, override=not args.no_override)
-    return dict({"ok": True, "tile": tile}, **res)
+    if want and res.get("title_id") and res["title_id"] != want:
+        raise SwkitError(f"tile {tile} started {res['title_id']}, not {want} (HOME order differs from ns order)", EXIT_ERR,
+                         **res)
+    return dict({"ok": True, "tile": tile}, **extra, **res)
 
 
 def cmd_close(cfg, args):
@@ -3447,6 +3489,8 @@ def build_parser():
     sp.add_parser("close", help="close the running title (HOME, X, verified close dialog, A)")
     p = sp.add_parser("launch", help="launch the HOME tile on the console: verifies HOME + tile, R held + A -> hbmenu")
     p.add_argument("--tile", type=int, help="tile index 0-5 (default: consoles.json 'tile', else 0)")
+    p.add_argument("--title", help="16-digit title id: finds its HOME tile (sysmodule 0.6.8+), selects it, launches, "
+                                   "checks the started title")
     p.add_argument("--no-override", action="store_true", help="plain A: start the game itself instead of hbmenu")
     p = sp.add_parser("install-sysmodule", help="update the nx-autodev sysmodule (upload exefs.nsp, optionally reboot)")
     p.add_argument("nsp")
