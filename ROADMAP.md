@@ -5,6 +5,8 @@
 - Macro recording verified with a human on a physical controller (the virtual-controller path is verified).
 
 ## Done
+- 0.6.9: HOME LED runs on the console (fast blink = transfer, slow fade = PC activity, off = idle).
+- 0.6.8: psm battery voltage (raw fuel gauge opt-in), `launch --title`, `screen --settle`, busy no longer reported as stock.
 - 0.6.0: watchdog, folder `get`, `tail -f`, `clip` (MP4), `settings` (Auto-Sleep), MCP server, faster Screen Lock unlock.
 - 0.5.2: `rm` deletes empty folders.
 - 0.5.1: review cleanup, stock support dropped, streamed downloads of any size, uploads up to 1 TiB, spaces in paths, sync manifest, 2.4 ms commands.

@@ -50,7 +50,7 @@ new file mode 100644
 index 0000000..d665ded
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,1051 @@
+@@ -0,0 +1,1077 @@
 +// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
@@ -534,6 +534,38 @@ index 0000000..d665ded
 +    if (ax_un.pressed && ++ax_un.other >= 3) ax_unlock_end("past the Start screen (not HOME)");
 +}
 +
++// ---- HOME LED (0.6.8): automatic status light on every attached controller with a HOME LED. File transfer (fileGet /
++// filePut) -> fast blink, any client command in the last 3 s -> slow fade in / out, otherwise off. `led <state>` pins a
++// state until `led auto`. A pattern is sent only when the state changes, so an idle console makes no hidsys calls;
++// a controller attached while lit gets the pattern at the next change.
++enum { AXL_OFF = 0, AXL_ON, AXL_SLOW, AXL_FAST, AXL_TRIPLE };
++static const char* const ax_led_names[] = { "off", "on", "slow", "fast", "triple" };
++static int ax_led_manual = -1, ax_led_cur = AXL_OFF; static u64 ax_led_act;
++static int ax_led_parse(const char* m) { if (!strcmp(m, "auto")) return -1; for (int i = 0; i < 5; i++) if (!strcmp(m, ax_led_names[i])) return i; return -2; }
++static int ax_led_apply(int st, int force, int* npads) {
++    if (!force && st == ax_led_cur) return 0;
++    HidsysNotificationLedPattern p; memset(&p, 0, sizeof p);
++    #define AX_LC(i, inten, steps, fin) do { p.miniCycles[i].ledIntensity = inten; p.miniCycles[i].transitionSteps = steps; p.miniCycles[i].finalStepDuration = fin; } while (0)
++    if (st == AXL_ON) p.startIntensity = 0xF;                                                                                       // steady
++    else if (st == AXL_FAST) { p.baseMiniCycleDuration = 1; p.totalMiniCycles = 1; AX_LC(0, 0xF, 0, 8); AX_LC(1, 0, 0, 8); }        // 100 ms on / off (transfer)
++    else if (st == AXL_SLOW) { p.baseMiniCycleDuration = 8; p.totalMiniCycles = 1; AX_LC(0, 0xF, 0xF, 0); AX_LC(1, 0, 0xF, 0); }   // 1.5 s fade in / out (activity)
++    else if (st == AXL_TRIPLE) { p.baseMiniCycleDuration = 1; p.totalMiniCycles = 6; for (int i = 0; i < 6; i++) AX_LC(i, (i & 1) ? 0 : 0xF, 0, 8); AX_LC(6, 0, 0, 0xF); }   // 3 blinks + pause
++    #undef AX_LC
++    s32 n = 0, ok = 0;
++    if (hosversionAtLeast(7, 0, 0) && R_SUCCEEDED(hidsysInitialize())) {
++        HidsysUniquePadId ids[8];
++        if (R_SUCCEEDED(hidsysGetUniquePadIds(ids, 8, &n))) for (s32 i = 0; i < n; i++) if (R_SUCCEEDED(hidsysSetNotificationLedPattern(&p, ids[i]))) ok++;
++        hidsysExit();
++    }
++    ax_led_cur = st;
++    if (npads) *npads = (int)n;
++    return (int)ok;
++}
++static void ax_led_tick(void) {   // main loop, after every wake (poll wakes at least every 1-5 s, so "off" follows within ~5 s)
++    int want = ax_led_manual >= 0 ? ax_led_manual : (ax_led_act && armTicksToNs(armGetSystemTick() - ax_led_act) < 3000000000ull) ? AXL_SLOW : AXL_OFF;
++    ax_led_apply(want, 0, NULL);
++}
++
 +// ---- clients (0.3.3): activity table for the client cap / idle reaping, auth state, input ownership
 +#define AX_MAXCLI 3   // measured: the bsd config (sb_efficiency = 1) allows 4 client sockets; keep one free for accept()
 +#define AX_IDLE_MS (10ull * 60 * 1000)
@@ -615,6 +647,7 @@ index 0000000..d665ded
 +        return 1;
 +    }
 +    if (ax_token_len && !(c && c->authed) && strcmp(argv[0], "getVersion")) { printf("ERR auth required\n"); return 1; }
++    ax_led_act = armGetSystemTick();   // 0.6.8: HOME LED activity
 +    if (!ax_mem_allowed && ax_is_mem_cmd(argv[0])) { printf("ERR memory commands disabled (create config/nx-autodev/allow_memory)\n"); return 1; }
 +    if (!strcmp(argv[0], "press") || !strcmp(argv[0], "setStick")) g_input_fd = g_client_fd;
 +    if (!strcmp(argv[0], "clickSeq")) g_click_fd = g_client_fd;
@@ -686,21 +719,12 @@ index 0000000..d665ded
 +               (unsigned long long)tid, (unsigned long long)(armGetSystemTick() / armGetSystemTickFreq()), (unsigned long long)ax_us(t0));
 +        return 1;
 +    }
-+    if (!strcmp(c, "led")) {   // 0.6.8: HOME-button LED as a status light on every attached pad: led off|on|slow|fast|triple
-+        const char* m = argc > 1 ? argv[1] : "off";
-+        HidsysNotificationLedPattern p; memset(&p, 0, sizeof p);
-+        #define AX_LC(i, inten, steps, fin) do { p.miniCycles[i].ledIntensity = inten; p.miniCycles[i].transitionSteps = steps; p.miniCycles[i].finalStepDuration = fin; } while (0)
-+        if (!strcmp(m, "on")) p.startIntensity = 0xF;                                                                   // steady
-+        else if (!strcmp(m, "fast")) { p.baseMiniCycleDuration = 1; p.totalMiniCycles = 1; AX_LC(0, 0xF, 0, 8); AX_LC(1, 0, 0, 8); }   // 100 ms on / off (transfer)
-+        else if (!strcmp(m, "slow")) { p.baseMiniCycleDuration = 8; p.totalMiniCycles = 1; AX_LC(0, 0xF, 0xF, 0); AX_LC(1, 0, 0xF, 0); }   // 1.5 s fades (test running)
-+        else if (!strcmp(m, "triple")) { p.baseMiniCycleDuration = 1; p.totalMiniCycles = 6; for (int i = 0; i < 6; i++) AX_LC(i, (i & 1) ? 0 : 0xF, 0, 8); AX_LC(6, 0, 0, 0xF); }   // 3 blinks + pause (attention)
-+        else if (strcmp(m, "off")) { printf("ERR led off|on|slow|fast|triple\n"); return 1; }
-+        #undef AX_LC
-+        if (!hosversionAtLeast(7, 0, 0) || R_FAILED(hidsysInitialize())) { printf("ERR hidsys unavailable\n"); return 1; }
-+        HidsysUniquePadId ids[8]; s32 n = 0, ok = 0;
-+        if (R_SUCCEEDED(hidsysGetUniquePadIds(ids, 8, &n))) for (s32 i = 0; i < n; i++) if (R_SUCCEEDED(hidsysSetNotificationLedPattern(&p, ids[i]))) ok++;
-+        hidsysExit();
-+        printf("OK led=%s pads=%d set=%d\n", m, (int)n, (int)ok);
++    if (!strcmp(c, "led")) {   // 0.6.8: led auto|off|on|slow|fast|triple. auto (default) = the automatic status light (see ax_led_tick); any other state is pinned until led auto
++        const char* m = argc > 1 ? argv[1] : "auto";
++        int st = ax_led_parse(m);
++        if (st == -2) { printf("ERR led auto|off|on|slow|fast|triple\n"); return 1; }
++        ax_led_manual = st; int n = 0, ok = ax_led_apply(st < 0 ? AXL_SLOW : st, 1, &n);   // auto: this command is activity -> slow
++        printf("OK led=%s pads=%d set=%d\n", m, n, ok);
 +        return 1;
 +    }
 +    if (!strcmp(c, "sysCheck")) {   // 0.5.0: console settings that matter for unattended use (swkit doctor)
@@ -974,6 +998,7 @@ index 0000000..d665ded
 +        return 1;
 +    }
 +    if (!strcmp(c, "fileGet")) {
++        if (ax_led_manual < 0) ax_led_apply(AXL_FAST, 0, NULL);   // 0.6.8: HOME LED fast blink during the transfer
 +        char p[FS_MAX_PATH];
 +        if (argc < 2 || !ax_path(argv[1], p, sizeof p)) { printf("ERR bad path\n"); return 1; }
 +        if (ax_read_protected(argv[1]) && !ax_has_force(argc, argv, 2)) { printf("ERR protected path (add force)\n"); return 1; }
@@ -1008,6 +1033,7 @@ index 0000000..d665ded
 +        return 1;
 +    }
 +    if (!strcmp(c, "filePut")) {
++        if (ax_led_manual < 0) ax_led_apply(AXL_FAST, 0, NULL);   // 0.6.8: HOME LED fast blink during the transfer
 +        static char ax_last_dir[FS_MAX_PATH];   // parent folder created by the previous filePut (cleared after a failed write)
 +        // 0.3.2: framing first. If the size does not parse, the payload length is unknown: reply and drop the client so
 +        // payload bytes are never parsed as commands (paths with spaces used to end up here).
@@ -1325,7 +1351,7 @@ index 92e6283..6157ba5 100644
 +#define HEAP_SIZE 0x00200000
 +#define THREAD_SIZE 0x8000   /* nx-autodev: was 0x1A000 x4 (425 KB of the 2 MiB heap) for the freeze / touch / key / click threads; the key / click threads are now created on first use, the freeze thread only with allow_memory */
  #define VERSION_S "2.5"
-+#define AX_KIT_VERSION "0.6.8"   // reported by rebootCaps (kit=)
++#define AX_KIT_VERSION "0.6.9"   // reported by rebootCaps (kit=)
 +static char* g_cap_buf; static const u64 CAP_SIZE = 0x7D000;   // nx-autodev: the debug capture needs the stock 0x7D000 buffer (smaller sizes are refused with rc 0x668ce); reserved ONCE at start, before the heap fragments, never freed
  
  typedef enum {
@@ -1846,7 +1872,7 @@ index 92e6283..6157ba5 100644
          mutexUnlock(&freezeMutex);
 -        svcSleepThread(mainLoopSleepTime * 1e+6L);
 +        ax_unlock_step();   // 0.3.3: at most one capture + press every 2 s while the boot unlock is active
-+        ax_launch_poll();   // 0.5.0: application launch counter (one pm:dmnt query per second)
++        ax_launch_poll(); ax_led_tick();   // 0.5.0: application launch counter (one pm:dmnt query per second); 0.6.8: HOME LED state
 +        if (fd_count > 1 && armTicksToNs(armGetSystemTick() - last_reap) > 5000000000ull) {   // drop clients idle for 10 min (0.6.3: unauthenticated ones after 10 s when a token is set)
 +            last_reap = armGetSystemTick();
 +            for (int j = fd_count - 1; j >= 1; j--) {

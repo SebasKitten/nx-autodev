@@ -40,7 +40,7 @@ class State:
     jpeg = JPEG_1PX
     sd = None
     token = None
-    kit = "0.6.8"   # version reported by rebootCaps
+    kit = "0.6.9"   # version reported by rebootCaps
     led = "off"     # 0.6.8 HOME LED state
     grid = None   # (w, h, rgb) served by screenGrid / pixelAt / screenClass (default: black 160x90)
     boot = ["BOOT hw=mariko mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
@@ -191,7 +191,7 @@ class Handler(socketserver.StreamRequestHandler):
             elif cmd == "appTiles":   # 0.6.8: ns record order; tile 0 = the title launchTile starts in the mock
                 reply("TILES n=3 0100000000010000 0100000000020000 0100000000030000")
             elif cmd == "led":   # 0.6.8
-                if a and a[0] in ("off", "on", "slow", "fast", "triple"):
+                if a and a[0] in ("auto", "off", "on", "slow", "fast", "triple"):
                     State.led = a[0]
                     reply("OK led=%s pads=1 set=1" % a[0])
                 else:

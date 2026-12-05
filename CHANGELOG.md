@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.9 (unreleased)
+- The HOME-button LED is driven by the sysmodule itself; the PC doesn't need to do anything. `fileGet` / `filePut` → fast blink (100 ms); any client command in the last 3 s → slow fade in / out (1.5 s); otherwise off within ~5 s. A pattern is sent only when the state changes: no hidsys calls while idle. A controller attached while the LED is lit gets the pattern at the next change.
+- `led <state>` pins a state; `led auto` (new, the default) returns to automatic.
+
 ## 0.6.8 (2026-12-05)
 Sysmodule `exefs.nsp` SHA-256 `A9E544A5A38A853851C36A568887EB5C3CC905FBA21630863DD2F7F740FC6D66`. 85/85 offline tests. Smoke-tested on the Erista: install + reboot (back on HOME in 33 s), `doctor` 0 fail, `perf` voltage from psm, `led` accepted on one attached controller (LED not checked by eye), `screen --settle`, 10/10 `info` calls while a second client clipped. The busy path itself is tested on the mock only.
 - `perfStat` no longer reads the MAX17050 fuel gauge over raw i2c by default (split transactions share the bus with ptm / psm; a ptm fatal 2011-0102 was seen during 1 Hz polling). Battery voltage now comes from psm (`psmGetBatteryChargeInfoFields`); current (`batt_ma`, `batt_avg_ma`) is 0 with `fuel_gauge=0` unless `sdmc:/config/nx-autodev/allow_fuelgauge` exists.
