@@ -1,7 +1,7 @@
 # Changelog
 
-## 0.6.8 (unreleased, 2026-12-05)
-Sysmodule built (`exefs.nsp` SHA-256 `4F3BC993F3B6BEDF8D44E2148EC5BA76613E1343EF62AA503639BB726733BCF9`); not yet run on a console. 85/85 offline tests.
+## 0.6.8 (2026-12-05)
+Sysmodule `exefs.nsp` SHA-256 `4F3BC993F3B6BEDF8D44E2148EC5BA76613E1343EF62AA503639BB726733BCF9`. 85/85 offline tests. Smoke-tested on the Erista: install + reboot (back on HOME in 33 s), `doctor` 0 fail, `perf` voltage from psm, `led` accepted on one attached controller (LED not checked by eye), `screen --settle`, 10/10 `info` calls while a second client clipped. The busy path itself is tested on the mock only.
 - `perfStat` no longer reads the MAX17050 fuel gauge over raw i2c by default (split transactions share the bus with ptm / psm; a ptm fatal 2011-0102 was seen during 1 Hz polling). Battery voltage now comes from psm (`psmGetBatteryChargeInfoFields`); current (`batt_ma`, `batt_avg_ma`) is 0 with `fuel_gauge=0` unless `sdmc:/config/nx-autodev/allow_fuelgauge` exists.
 - New sysmodule command `led off|on|slow|fast|triple` and `swkit led <state>`: the HOME-button LED as a status light (suggested: fast = transfer, slow = test running, triple = needs attention, off = idle). Needs a controller with a HOME LED; no input is sent, no lease needed. Requires sysmodule 0.6.8.
 - swkit: a console that times out, drops the connection or answers `ERR busy` to `rebootCaps` is reported as busy (exit 3) and no longer as "not the nx-autodev sysmodule (stock sys-botbase ...)"; the wrong answer was cached for the whole process. Seen when a second client was clipping.
