@@ -6,6 +6,7 @@
 
 ## Done
 - 0.6.9: HOME LED runs on the console (fast blink = transfer, slow fade = PC activity, off = idle).
+- 0.6.9: automatic HOME LED (transfer / commands / app running), `led attention` for operator actions, build renamed to nx-autodev; `do` files device-tested.
 - 0.6.8: psm battery voltage (raw fuel gauge opt-in), `launch --title`, `screen --settle`, busy no longer reported as stock.
 - 0.6.0: watchdog, folder `get`, `tail -f`, `clip` (MP4), `settings` (Auto-Sleep), MCP server, faster Screen Lock unlock.
 - 0.5.2: `rm` deletes empty folders.

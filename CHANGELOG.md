@@ -1,10 +1,14 @@
 # Changelog
 
-## 0.6.9 (unreleased)
+## 0.6.9 (2026-12-05)
 - The HOME-button LED is driven by the sysmodule itself; the PC doesn't need to do anything. Priority: `fileGet` / `filePut` → fast blink (75 ms on / off); any client command in the last 3 s → slow fade in / out (1.5 s each); an application running → `game` blip (200 ms on, 2 s off); otherwise off within ~5 s. A pattern is sent only when the state changes: no hidsys calls while idle. A controller attached while the LED is lit gets the pattern at the next change.
 - `led <state>` pins a state; `led auto` (new, the default; `swkit led` with no state) returns to automatic. New states: `game`, and `attention` (on 1.8 s / off 0.2 s) for agents to pin when the operator must act on the console (clocks, settings), then `led auto`. `triple` is now 3 × 250 ms blinks + ~1.1 s pause.
 - Fix: patterns set `totalMiniCycles` one short (slow faded in and cut out; triple had no pause).
 - Tuned by eye on the Erista (all six states checked by the operator).
+- Rename: the sysmodule builds as `nx-autodev.nsp` (NPDM name `nx-autodev`, reboot log `[reboot] nx-autodev`), patch `src/nx-autodev.patch`, mock `tools/mock_autodev.py`. Title id unchanged (`430000000000000B`); installing over an older build needs nothing else. Old private builds next to `exefs.nsp` (`exefs.nsp.reboot*`, `.unlock*`) and `config/switch-autodev-kit/` can be deleted.
+- `swkit led` without a state = `led auto`.
+
+Sysmodule `exefs.nsp` SHA-256 `0D68BA2658C10BAAC4D637A7E534C047A9F1063F298D08FFA809DED1A4B8FFFB`. 86/86 offline tests. Release smoke on the Erista (HOS 22.5.0): 46 checks covering install + reboot, doctor, screen / settle / shot / grid / diff / pixel, perf, resources, settings, crashes, all LED states, press, macro play, 10/10 `info` while a second client clipped, put / get 32 MB (SHA-256 equal), sync, rm, `launch --title`, close, `run --stdio none`, and the 0.6.7 `do` step files (home_reset, clip_now, deploy_and_run, `--dry` refusal) with `--brief`, which had only run on the mock before. OLED (Mariko, HOS 22.5.0): install over 0.6.6 + reboot back on HOME in 37 s, doctor 0 fail, LED, perf.
 
 ## 0.6.8 (2026-12-05)
 Sysmodule `exefs.nsp` SHA-256 `A9E544A5A38A853851C36A568887EB5C3CC905FBA21630863DD2F7F740FC6D66`. 85/85 offline tests. Smoke-tested on the Erista: install + reboot (back on HOME in 33 s), `doctor` 0 fail, `perf` voltage from psm, `led` accepted on one attached controller (LED not checked by eye), `screen --settle`, 10/10 `info` calls while a second client clipped. The busy path itself is tested on the mock only.
