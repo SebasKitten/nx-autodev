@@ -50,7 +50,7 @@ new file mode 100644
 index 0000000..d665ded
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,1077 @@
+@@ -0,0 +1,1080 @@
 +// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
@@ -538,10 +538,11 @@ index 0000000..d665ded
 +// filePut) -> fast blink, any client command in the last 3 s -> slow fade in / out, otherwise off. `led <state>` pins a
 +// state until `led auto`. A pattern is sent only when the state changes, so an idle console makes no hidsys calls;
 +// a controller attached while lit gets the pattern at the next change.
-+enum { AXL_OFF = 0, AXL_ON, AXL_SLOW, AXL_FAST, AXL_TRIPLE };
-+static const char* const ax_led_names[] = { "off", "on", "slow", "fast", "triple" };
++enum { AXL_OFF = 0, AXL_ON, AXL_SLOW, AXL_FAST, AXL_TRIPLE, AXL_GAME, AXL_ATTENTION, AXL_COUNT };
++static const char* const ax_led_names[] = { "off", "on", "slow", "fast", "triple", "game", "attention" };
 +static int ax_led_manual = -1, ax_led_cur = AXL_OFF; static u64 ax_led_act;
-+static int ax_led_parse(const char* m) { if (!strcmp(m, "auto")) return -1; for (int i = 0; i < 5; i++) if (!strcmp(m, ax_led_names[i])) return i; return -2; }
++static u64 ax_last_apid;   // 0.6.9: set by ax_launch_poll (defined below); nonzero while an application runs
++static int ax_led_parse(const char* m) { if (!strcmp(m, "auto")) return -1; for (int i = 0; i < AXL_COUNT; i++) if (!strcmp(m, ax_led_names[i])) return i; return -2; }
 +static int ax_led_apply(int st, int force, int* npads) {
 +    if (!force && st == ax_led_cur) return 0;
 +    HidsysNotificationLedPattern p; memset(&p, 0, sizeof p);
@@ -550,6 +551,8 @@ index 0000000..d665ded
 +    else if (st == AXL_FAST) { p.baseMiniCycleDuration = 1; p.totalMiniCycles = 2; AX_LC(0, 0xF, 0, 6); AX_LC(1, 0, 0, 6); }        // 75 ms on / off (transfer)
 +    else if (st == AXL_SLOW) { p.baseMiniCycleDuration = 8; p.totalMiniCycles = 2; AX_LC(0, 0xF, 0xF, 0); AX_LC(1, 0, 0xF, 0); }   // 1.5 s fade in / out (activity)
 +    else if (st == AXL_TRIPLE) { p.baseMiniCycleDuration = 2; p.totalMiniCycles = 9; for (int i = 0; i < 6; i++) AX_LC(i, (i & 1) ? 0 : 0xF, 0, 10); for (int i = 6; i < 9; i++) AX_LC(i, 0, 0, 0xF); }   // 3 x 250 ms blinks + ~1.1 s pause
++    else if (st == AXL_GAME) { p.baseMiniCycleDuration = 8; p.totalMiniCycles = 3; AX_LC(0, 0xF, 0, 2); AX_LC(1, 0, 0, 0xF); AX_LC(2, 0, 0, 5); }   // 200 ms on, 2 s off (application running, no PC traffic)
++    else if (st == AXL_ATTENTION) { p.baseMiniCycleDuration = 8; p.totalMiniCycles = 3; AX_LC(0, 0xF, 0, 0xF); AX_LC(1, 0xF, 0, 3); AX_LC(2, 0, 0, 2); }   // on 1.8 s, off 0.2 s: operator must act on the console
 +    #undef AX_LC
 +    s32 n = 0, ok = 0;
 +    if (hosversionAtLeast(7, 0, 0) && R_SUCCEEDED(hidsysInitialize())) {
@@ -562,7 +565,7 @@ index 0000000..d665ded
 +    return (int)ok;
 +}
 +static void ax_led_tick(void) {   // main loop, after every wake (poll wakes at least every 1-5 s, so "off" follows within ~5 s)
-+    int want = ax_led_manual >= 0 ? ax_led_manual : (ax_led_act && armTicksToNs(armGetSystemTick() - ax_led_act) < 3000000000ull) ? AXL_SLOW : AXL_OFF;
++    int want = ax_led_manual >= 0 ? ax_led_manual : (ax_led_act && armTicksToNs(armGetSystemTick() - ax_led_act) < 3000000000ull) ? AXL_SLOW : ax_last_apid ? AXL_GAME : AXL_OFF;
 +    ax_led_apply(want, 0, NULL);
 +}
 +
@@ -658,7 +661,7 @@ index 0000000..d665ded
 +// cores 0-2, so a sample never takes CPU time from the app. No screen capture is involved (capture costs GPU / memory
 +// bandwidth); the PC's telemetry sampling uses perfStat only.
 +static u32 ax_launches;   // application launches seen since the sysmodule started (= since boot)
-+static u64 ax_last_apid, ax_launch_t;
++static u64 ax_launch_t;
 +static void ax_launch_poll(void) {   // one pm:dmnt query per second from the main loop
 +    u64 now = armGetSystemTick();
 +    // 0.6.6: every 1 s without an application, every 5 s while one runs (a new launch shows up as a new pid, so only two

@@ -2459,14 +2459,14 @@ def cmd_resources(cfg, args):
     return {"ok": True, **r, "warnings": res_warnings(r)}
 
 
-LED_STATES = ("auto", "off", "on", "slow", "fast", "triple")
+LED_STATES = ("auto", "off", "on", "slow", "fast", "triple", "game", "attention")
 
 
 def cmd_led(cfg, args):
-    """HOME-button LED as a status light (sysmodule 0.6.8+): fast = transfer, slow = test running, triple = needs
-    attention, off = idle. Needs a right Joy-Con or Pro Controller; no input is sent, so no lease is needed."""
+    """HOME-button LED as a status light (sysmodule 0.6.8+): auto = status light (fast = transfer, slow = PC commands,
+    game = app running); attention = operator must act on the console (pin it, then led auto); triple = identify. Needs a right Joy-Con or Pro Controller; no input is sent, so no lease is needed."""
     with Conn(cfg["host"], cfg["port"], need=None) as c:
-        require_kit(c, (0, 6, 9) if args.state == "auto" else (0, 6, 8))
+        require_kit(c, (0, 6, 9) if args.state in ("auto", "game", "attention") else (0, 6, 8))
         r = c.query(f"led {args.state}", timeout=5)
     if not r.startswith("OK"):
         raise SwkitError(f"led: {r}")
@@ -3449,7 +3449,7 @@ def build_parser():
     sp.add_parser("resources", help="kernel resources in use: System group (sessions, events, threads, memory) + applet pool")
     p = sp.add_parser("led", help="HOME-button LED. The console runs it by itself (0.6.9: fast blink = transfer, slow fade = "
                                        "PC activity, off = idle); a state here pins it until `led auto`")
-    p.add_argument("state", choices=LED_STATES)
+    p.add_argument("state", nargs="?", default="auto", choices=LED_STATES)
     p = sp.add_parser("settings", help="show unattended-use settings; --auto-sleep never disables Auto-Sleep (ask the user first)")
     p.add_argument("--auto-sleep", help="handheld Auto-Sleep: " + " | ".join(HANDHELD_PLANS) + " (or a raw value 0-7)")
     p.add_argument("--docked-sleep", help="docked (TV) Auto-Sleep: " + " | ".join(CONSOLE_PLANS) + " (or a raw value 0-7)")

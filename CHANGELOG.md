@@ -1,8 +1,10 @@
 # Changelog
 
 ## 0.6.9 (unreleased)
-- The HOME-button LED is driven by the sysmodule itself; the PC doesn't need to do anything. `fileGet` / `filePut` → fast blink (100 ms); any client command in the last 3 s → slow fade in / out (1.5 s); otherwise off within ~5 s. A pattern is sent only when the state changes: no hidsys calls while idle. A controller attached while the LED is lit gets the pattern at the next change.
-- `led <state>` pins a state; `led auto` (new, the default) returns to automatic.
+- The HOME-button LED is driven by the sysmodule itself; the PC doesn't need to do anything. Priority: `fileGet` / `filePut` → fast blink (75 ms on / off); any client command in the last 3 s → slow fade in / out (1.5 s each); an application running → `game` blip (200 ms on, 2 s off); otherwise off within ~5 s. A pattern is sent only when the state changes: no hidsys calls while idle. A controller attached while the LED is lit gets the pattern at the next change.
+- `led <state>` pins a state; `led auto` (new, the default; `swkit led` with no state) returns to automatic. New states: `game`, and `attention` (on 1.8 s / off 0.2 s) for agents to pin when the operator must act on the console (clocks, settings), then `led auto`. `triple` is now 3 × 250 ms blinks + ~1.1 s pause.
+- Fix: patterns set `totalMiniCycles` one short (slow faded in and cut out; triple had no pause).
+- Tuned by eye on the Erista (all six states checked by the operator).
 
 ## 0.6.8 (2026-12-05)
 Sysmodule `exefs.nsp` SHA-256 `A9E544A5A38A853851C36A568887EB5C3CC905FBA21630863DD2F7F740FC6D66`. 85/85 offline tests. Smoke-tested on the Erista: install + reboot (back on HOME in 33 s), `doctor` 0 fail, `perf` voltage from psm, `led` accepted on one attached controller (LED not checked by eye), `screen --settle`, 10/10 `info` calls while a second client clipped. The busy path itself is tested on the mock only.
