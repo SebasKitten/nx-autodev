@@ -547,9 +547,9 @@ index 0000000..d665ded
 +    HidsysNotificationLedPattern p; memset(&p, 0, sizeof p);
 +    #define AX_LC(i, inten, steps, fin) do { p.miniCycles[i].ledIntensity = inten; p.miniCycles[i].transitionSteps = steps; p.miniCycles[i].finalStepDuration = fin; } while (0)
 +    if (st == AXL_ON) p.startIntensity = 0xF;                                                                                       // steady
-+    else if (st == AXL_FAST) { p.baseMiniCycleDuration = 1; p.totalMiniCycles = 2; AX_LC(0, 0xF, 0, 8); AX_LC(1, 0, 0, 8); }        // 100 ms on / off (transfer)
++    else if (st == AXL_FAST) { p.baseMiniCycleDuration = 1; p.totalMiniCycles = 2; AX_LC(0, 0xF, 0, 6); AX_LC(1, 0, 0, 6); }        // 75 ms on / off (transfer)
 +    else if (st == AXL_SLOW) { p.baseMiniCycleDuration = 8; p.totalMiniCycles = 2; AX_LC(0, 0xF, 0xF, 0); AX_LC(1, 0, 0xF, 0); }   // 1.5 s fade in / out (activity)
-+    else if (st == AXL_TRIPLE) { p.baseMiniCycleDuration = 1; p.totalMiniCycles = 7; for (int i = 0; i < 6; i++) AX_LC(i, (i & 1) ? 0 : 0xF, 0, 8); AX_LC(6, 0, 0, 0xF); }   // 3 blinks + pause
++    else if (st == AXL_TRIPLE) { p.baseMiniCycleDuration = 2; p.totalMiniCycles = 9; for (int i = 0; i < 6; i++) AX_LC(i, (i & 1) ? 0 : 0xF, 0, 10); for (int i = 6; i < 9; i++) AX_LC(i, 0, 0, 0xF); }   // 3 x 250 ms blinks + ~1.1 s pause
 +    #undef AX_LC
 +    s32 n = 0, ok = 0;
 +    if (hosversionAtLeast(7, 0, 0) && R_SUCCEEDED(hidsysInitialize())) {
