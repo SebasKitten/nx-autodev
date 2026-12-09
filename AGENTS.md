@@ -105,7 +105,7 @@ Homebrew in application mode gets CPU cores 0-2. Core 3 is shared with the syste
 
 ## 6. Several consoles and several agents
 
-- Each console has its own name, lease and ALERT file. One agent session per console works in parallel, and app output is routed per console by nxmux. Don't start your own `nxlink -s` server next to it: it would take port 28771.
+- Each console has its own name, lease and ALERT file. One agent session per console works in parallel, and app output is routed per console by nxmux. Don't start your own `nxlink -s` server next to it: it would take port 28771. Own launcher or CI: `swkit --console NAME mux register --log FILE --ttl S`, then plain `nxlink -a IP -s app.nro` (README *External launchers / CI*); `swkit mux status|start|stop` manages the listener.
 - One command on several consoles: `swkit --console a,b run app.nro`. It prints one JSON with `codes` and `results` per console, and exits with the worst child code.
 - Agents on one PC share leases through `SWITCH_KIT_STATE` (one state folder for all).
 - Uploads to several consoles share the Wi-Fi airtime (e.g. 14.5 MB/s alone, 8 + 8 MB/s for two).

@@ -81,7 +81,13 @@ TOOLS = {
                    + (["--clip-on-crash"] if a.get("clip_on_crash") else [])
                    + ["--", a["nro"]] + shlex.split(a.get("args") or "")),
     "switch_close": (S("Close the running title (verified close dialog)."), lambda a: ["close"]),
-    "switch_launch": (S("Launch the HOME tile into hbmenu (title override)."), lambda a: ["launch"]),
+    "switch_launch": (S("Launch the HOME tile into hbmenu (title override), or an installed title by id.",
+                        title=s("16-hex title id (optional)")),
+                      lambda a: ["launch"] + (["--title", a["title"]] if a.get("title") else [])),
+    "switch_led": (S("HOME LED. 'attention' when the user must act on the console (clock / settings changes you must not do); "
+                     "'auto' afterwards (transfer / command / game-running states).",
+                     state=s("auto | attention | off | on | slow | fast | triple | game", True)),
+                   lambda a: ["led", a["state"]]),
     "switch_wake": (S("Wake a dark console; unlock passes Start / Screen Lock.", unlock=b("also unlock")),
                     lambda a: ["wake"] + (["--unlock"] if a.get("unlock") else [])),
     "switch_perf": (S("Telemetry samples: clocks, temperatures, battery current. No capture, no measurable overhead.",
@@ -204,7 +210,7 @@ def handle(msg):
     m, mid = msg.get("method"), msg.get("id")
     if m == "initialize":
         return {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
-                "serverInfo": {"name": "nx-autodev", "version": "0.6.7"}}
+                "serverInfo": {"name": "nx-autodev", "version": "0.6.9"}}
     if m == "tools/list":
         return {"tools": [{"name": k, "description": v[0]["description"], "inputSchema": v[0]["schema"]} for k, v in TOOLS.items()]}
     if m == "tools/call":
