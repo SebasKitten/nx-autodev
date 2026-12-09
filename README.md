@@ -1,6 +1,24 @@
 # nx-autodev
 
-**Automated testing on real Switch hardware for game ports and homebrew development: after each build, your scripts or an AI agent deploy, launch, drive and check your game over Wi-Fi, without anyone touching the console.**
+**Test your homebrew or game port on a real Nintendo Switch without touching the console.** Your PC (or an AI agent) copies the new build over Wi-Fi, starts it, presses the buttons, looks at the screen, collects logs and crash reports, and reboots the console when something goes wrong. You keep coding; the Switch tests itself.
+
+It has two parts:
+- a **sysmodule**: a small background service you copy to the Switch's SD card once. It runs everywhere (HOME menu, hbmenu, inside games) and uses very little memory.
+- **`swkit`**: a single Python script on your PC (no install, no dependencies) that talks to it. Every command prints one line of JSON, so scripts and AI agents can read the result.
+
+### Why not just sys-botbase?
+
+nx-autodev started as a fork of [sys-botbase](https://github.com/olliz0r/sys-botbase), the well-known remote-control sysmodule. sys-botbase is great for pressing buttons and taking screenshots, but it was built for game bots, not for testing your own builds all day. nx-autodev keeps its commands and adds what an unattended dev loop needs:
+
+- **Stable on current firmware.** Stock sys-botbase 2.5 crashed the system at boot on HOS 22.x next to other sysmodules; nx-autodev runs in a 2 MiB heap.
+- **Much faster.** About 2.5 ms per command instead of ~100 ms, screenshots in ~45 ms.
+- **It can see.** It knows whether the console shows HOME (and which tile is selected), hbmenu, a dialog, a crash screen or a lock screen, in both themes, and refuses to press buttons when it isn't sure what they would do.
+- **Files and apps.** Upload, download and sync files on the SD card (checked by SHA-256), start your NRO and capture its output, fetch crash reports with function names and line numbers.
+- **Recovers by itself.** Reboots back to the HOME menu on its own (wakes the screen, passes the lock screen), with guards against booting the wrong NAND or payload, so overnight test runs keep going.
+- **Safer.** Optional access token, write-protected system folders, memory editing off by default, and a watchdog so a stuck client can't freeze it.
+- **Shows its state.** The HOME-button LED on the right Joy-Con / Pro Controller blinks fast during file transfers, fades while commands arrive, and blips while a game runs.
+
+### What a test loop looks like
 
 Made for the loop you repeat hundreds of times when porting a game or engine to the Switch, or developing a homebrew game or app:
 
@@ -17,9 +35,7 @@ Typical uses: regression checks after each build, performance A/B tests with tel
 
 Several consoles on the same network can be driven at once (e.g. a retail Erista for correctness and an OLED for performance), one agent session per console or one command on all of them. Every command returns one machine-readable result. You can also run commands by hand for one-off jobs (a screenshot, a button press, copying a file, a reboot), but there is no live remote-play view or gamepad-style control.
 
-**How it differs from [sys-botbase](https://github.com/olliz0r/sys-botbase)** (which it is built on): sys-botbase gives you remote buttons and screenshots. nx-autodev keeps that and adds what an unattended dev loop needs: it is stable on current firmware (HOS 22.x), about 40× faster per command, can read the screen itself, transfers files, starts apps and reboots back to the HOME menu on its own, and refuses unsafe actions (e.g. pressing A when it is not sure what is selected). A PC tool, `swkit`, wraps all of it.
-
-**Quick start**
+### Quick start
 1. Download the zip from [Releases](https://github.com/SebasKitten/nx-autodev/releases), copy its `atmosphere/` folder to the root of your SD card and reboot the Switch.
 2. Get the PC tool: `git clone https://github.com/SebasKitten/nx-autodev`, or give your AI agent this repository's URL (Python 3.8+, nothing to install).
 3. Register the console once under a name of your choice (here `myswitch`), then check that everything is set up right:
@@ -35,7 +51,7 @@ Several consoles on the same network can be driven at once (e.g. a retail Erista
    python tools/swkit.py --console myswitch run myapp.nro       start your homebrew app, capture its output
    ```
 
-### What it adds to stock sys-botbase
+### Full comparison with stock sys-botbase
 
 | | stock sys-botbase 2.5 | nx-autodev |
 |---|:---:|:---:|
@@ -53,7 +69,9 @@ Several consoles on the same network can be driven at once (e.g. a retail Erista
 | Crash reports fetched + symbolized (function, file:line) | ✗ | ✓ |
 | Remote reboot back to HOME, with NAND / payload / kip guards | ✗ | ✓ (~35 s, wakes the console and passes Screen Lock by itself) |
 | Kernel resource monitor (system sessions / events / threads) | ✗ | ✓ |
-| Telemetry: clocks, temperatures, battery current | ✗ | ✓ (no measurable overhead) |
+| Telemetry: clocks, temperatures, battery voltage (current opt-in) | ✗ | ✓ (no measurable overhead) |
+| HOME-button LED shows activity (transfer / commands / game running), `led attention` when you must act | ✗ | ✓ |
+| Launch an installed title by id (`launch --title`) | ✗ | ✓ |
 | Settings check (`doctor`) and Auto-Sleep switch | ✗ | ✓ |
 | Several consoles at once, per-session leases | ✗ | ✓ |
 | Agent tools (MCP server) | ✗ | ✓ |
