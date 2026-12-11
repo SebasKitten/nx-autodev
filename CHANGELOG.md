@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0 (2026-12-11)
+- New sysmodule command `focus` -> `FOCUS state=app|home|applet|asleep|none|unknown app=<id> front=<id>`: what is in front of the user, from the pdm focus events, not pixels. Measured on an Erista (HOS 22.5): the running title gets InFocus when it is in front and OutOfFocus within ~1 s when HOME, the close prompt or sleep covers it; sleep adds a PowerStateChange. The hold-POWER menu (an overlay) changes neither pdm nor the screen capture, so neither source can see it.
+- `screen` and `wait --screen dialog|other`: with a title running and `focus` available, console state decides. `state=app` turns an image `dialog` into `other` (in-game HUD false holds); home/applet/asleep in front of a title turns an image `other` into `dialog`. New fields `focus`, `dialog_source` (`state` or `image`) and `image_screen` (when state overrode the image). Older sysmodules, or no answer: the image classifier decides (`dialog_source=image`).
+
 ## 0.6.10 (2026-12-11, swkit only; sysmodule unchanged at 0.6.9)
 - Fix: `screen` classified an in-game HUD as `dialog` (Gridmap v2: uniform floor under a blue sky matched the "uniform centre panel over a dimmed screen" rule), so callers refused to act and held the console. The rule now also needs the panel's edges: the dimmed sides at y=240 must differ from the panel. Regression fixture `tests/data/screens/game_hud_gridmap.rgb` (`other`); the Sleep dialog fixtures (both themes) and the error applet still classify as before.
 
