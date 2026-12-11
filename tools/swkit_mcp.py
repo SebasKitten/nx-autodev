@@ -210,7 +210,7 @@ def handle(msg):
     m, mid = msg.get("method"), msg.get("id")
     if m == "initialize":
         return {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
-                "serverInfo": {"name": "nx-autodev", "version": "0.6.9"}}
+                "serverInfo": {"name": "nx-autodev", "version": "0.6.10"}}
     if m == "tools/list":
         return {"tools": [{"name": k, "description": v[0]["description"], "inputSchema": v[0]["schema"]} for k, v in TOOLS.items()]}
     if m == "tools/call":
