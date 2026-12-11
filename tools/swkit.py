@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.6.10"
+VERSION = "0.7.0"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -268,6 +268,45 @@ def require_kit(conn: Conn, need=MIN_KIT):
                          f"swkit install-sysmodule <exefs.nsp from the release> --reboot", EXIT_REFUSED,
                          kit_version=cp["kit_version"])
     return cp
+
+
+def focus_state(conn) -> dict | None:
+    """0.7.0 `focus`: what is in front of the user, from console state (pdm focus events), not pixels.
+    {state: app|home|applet|asleep|none|unknown, app, front}; None when the sysmodule is older than 0.7.0 or doesn't answer."""
+    try:
+        cp = caps(conn)
+        if not cp["kit"] or cp["ver"] < (0, 7, 0):
+            return None
+        ln = conn.query("focus", timeout=4)
+    except (SwkitError, OSError):
+        return None
+    if not ln.startswith("FOCUS"):
+        return None
+    kv = parse_kv(ln)
+    return {"state": str(kv.get("state", "unknown")), "app": str(kv.get("app", "")).upper(),
+            "front": str(kv.get("front", "")).upper()}
+
+
+def merge_focus(st: dict, focus: dict | None, tid: str | None) -> dict:
+    """Decide dialog vs no dialog. With console state (focus) available and a title running, state decides: state=app
+    means nothing covers the title, so an image `dialog` (bright game HUD: 0.6.10 GV2 false holds) becomes `other`; a
+    system screen in front (home/applet/asleep) over a title the image read as `other` becomes `dialog`. Without
+    state (older sysmodule, no answer, state unknown/none) the image classifier decides. `dialog_source` says which."""
+    out = dict(st)
+    img = st.get("screen")
+    usable = focus is not None and focus.get("state") in ("app", "home", "applet", "asleep")
+    if focus is not None:
+        out["focus"] = focus["state"]
+    if not usable or not tid:
+        out["dialog_source"] = "image"
+        return out
+    out["dialog_source"] = "state"
+    if focus["state"] == "app":
+        if img == "dialog":
+            out.update(screen="other", image_screen=img)
+    elif img == "other":
+        out.update(screen="dialog", image_screen=img)
+    return out
 
 
 def app_tiles(conn) -> list:
@@ -999,6 +1038,7 @@ def cmd_screen(cfg, args):
                     settled = True
                     break
         tid = title_id(c)
+        st = merge_focus(st, focus_state(c), tid)   # 0.7.0: console state decides dialog when available
         ms = (time.perf_counter() - t) * 1000
     out = {"ok": True, **st, "title_id": tid, "hash": hs, "ms": round(ms, 1)}
     if settle > 0:
@@ -1035,6 +1075,8 @@ def cmd_wait(cfg, args):
                 c = None
                 raise
             st = classify(w, h, rgb)
+            if args.screen in ("dialog", "other") and st["screen"] in ("dialog", "other"):   # 0.7.0: state decides
+                st = merge_focus(st, focus_state(c), title_id(c))
             hsh = dhash(w, h, rgb)
             ok_polls += 1
             last = dict(st, hash=hsh)

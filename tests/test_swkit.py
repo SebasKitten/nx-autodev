@@ -85,6 +85,36 @@ class ClassifierTest(unittest.TestCase):
         self.assertEqual(swkit.hamming(a, a), 0)
 
 
+class FocusMergeTest(unittest.TestCase):
+    """0.7.0: console state (focus) decides dialog when available; image classifier only as fallback."""
+    T = "01006BD001E06000"
+
+    def m(self, img, state, tid=T):
+        f = None if state is None else {"state": state, "app": self.T, "front": ""}
+        return swkit.merge_focus({"screen": img, "tile": None}, f, tid)
+
+    def test_hud_false_dialog_overridden(self):   # bright game HUD read as dialog, title in focus
+        r = self.m("dialog", "app")
+        self.assertEqual((r["screen"], r["dialog_source"], r["image_screen"]), ("other", "state", "dialog"))
+
+    def test_system_screen_over_title_is_dialog(self):
+        for s in ("home", "applet", "asleep"):
+            r = self.m("other", s)
+            self.assertEqual((r["screen"], r["dialog_source"], r["focus"]), ("dialog", "state", s))
+
+    def test_real_dialog_kept(self):
+        self.assertEqual(self.m("dialog", "home")["screen"], "dialog")
+
+    def test_other_classes_untouched(self):
+        self.assertEqual(self.m("home", "home")["screen"], "home")
+        self.assertEqual(self.m("error", "app")["screen"], "error")
+
+    def test_fallbacks_to_image(self):
+        for state, tid in ((None, self.T), ("unknown", self.T), ("none", self.T), ("app", None)):
+            r = self.m("dialog", state, tid)
+            self.assertEqual((r["screen"], r["dialog_source"]), ("dialog", "image"))
+
+
 class KitBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
