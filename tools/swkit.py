@@ -1074,9 +1074,9 @@ def cmd_wait(cfg, args):
                 c.close()
                 c = None
                 raise
+            # wait stays image-only: callers wait for dialogs a title draws itself (hbmenu's NetLoader dialog runs under
+            # the forwarder title id, focus=app), which console state would turn into `other` (0.7.0 OLED runner fail).
             st = classify(w, h, rgb)
-            if args.screen in ("dialog", "other") and st["screen"] in ("dialog", "other"):   # 0.7.0: state decides
-                st = merge_focus(st, focus_state(c), title_id(c))
             hsh = dhash(w, h, rgb)
             ok_polls += 1
             last = dict(st, hash=hsh)

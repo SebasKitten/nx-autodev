@@ -159,7 +159,7 @@ swkit do STEPS.txt [--var K=V] [--out DIR] [--dry] [--trace]   step file: swkit 
 swkit doctor [--no-net] [--launch-warn N]    one report: reachability, sysmodule, settings (auto-sleep, Screen Lock, theme),
                                              SD space, launches since boot, reboot plan, lease, nxlink, console -> PC stdio path
 swkit screen [--settle S]                    home(+tile) | hbmenu | dialog | error | start | lock3 | picker | dark | other
-                                             (0.7.0: with a title running, console focus state decides dialog vs other; dialog_source=state|image)
+                                             (0.7.0: with a title running, console focus state decides dialog vs other; dialog_source=state|image; wait stays image-only)
                                              (--settle: two matching frames first; use before acting on dialog)
 swkit launch --title 0100XXXXXXXXXXXX       find the title's HOME tile (0-5), select it, launch (R held -> hbmenu), verify title
 swkit led [auto|off|on|slow|fast|triple|game|attention]
