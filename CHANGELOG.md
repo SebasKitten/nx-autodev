@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.6.10 (2026-12-11, swkit only; sysmodule unchanged at 0.6.9)
+- Fix: `screen` classified an in-game HUD as `dialog` (Gridmap v2: uniform floor under a blue sky matched the "uniform centre panel over a dimmed screen" rule), so callers refused to act and held the console. The rule now also needs the panel's edges: the dimmed sides at y=240 must differ from the panel. Regression fixture `tests/data/screens/game_hud_gridmap.rgb` (`other`); the Sleep dialog fixtures (both themes) and the error applet still classify as before.
+
 ## 0.6.9 (2026-12-05)
 - The HOME-button LED is driven by the sysmodule itself; the PC doesn't need to do anything. Priority: `fileGet` / `filePut` → fast blink (75 ms on / off); any client command in the last 3 s → slow fade in / out (1.5 s each); an application running → `game` blip (200 ms on, 2 s off); otherwise off within ~5 s. A pattern is sent only when the state changes: no hidsys calls while idle. A controller attached while the LED is lit gets the pattern at the next change.
 - `led <state>` pins a state; `led auto` (new, the default; `swkit led` with no state) returns to automatic. New states: `game`, and `attention` (on 1.8 s / off 0.2 s) for agents to pin when the operator must act on the console (clocks, settings), then `led auto`. `triple` is now 3 × 250 ms blinks + ~1.1 s pause.

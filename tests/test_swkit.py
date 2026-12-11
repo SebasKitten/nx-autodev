@@ -46,7 +46,7 @@ class ClassifierTest(unittest.TestCase):
         "light_start": ("start", None), "dark_start": ("start", None),
         "light_home_tile0": ("home", 0), "light_home_tile1": ("home", 1), "dark_home_tile0": ("home", 0),
         "light_home_bar": ("home", None), "light_home_power": ("home", None),
-        "light_settings": ("other", None), "dark_settings": ("other", None), "light_sleep_dialog": ("dialog", None), "dark_sleep_dialog": ("dialog", None), "light_picker": ("picker", None), "dark_picker": ("picker", None),
+        "light_settings": ("other", None), "dark_settings": ("other", None), "light_sleep_dialog": ("dialog", None), "dark_sleep_dialog": ("dialog", None), "game_hud_gridmap": ("other", None), "light_picker": ("picker", None), "dark_picker": ("picker", None),
         "light_lock3": ("lock3", None),   # Screen Lock "Press the same button three times" (Mariko OLED, sysmodule screenGrid)
         "dark_lock3": ("lock3", None),    # same screen in Basic Black (grid decoded from a pixelPeek JPEG)
         "error_dialog": ("error", None),  # "The software was closed because an error occurred." after an app crash

@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.6.9"
+VERSION = "0.6.10"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -376,7 +376,10 @@ def classify(w, h, rgb, tile_count=6) -> dict:
     if blue >= 3:
         return dict(res, screen="dialog" if 100 <= top <= 175 and mid > 200 else "hbmenu")
     ps, pm = spread(((280, 240), (1000, 240), (640, 240), (280, 410), (1000, 410)))
-    if ps <= 4 and abs(pm - top) >= 25:   # uniform centre panel over a dimmed screen (Sleep / power dialog, both themes)
+    # Uniform centre panel over a dimmed screen (Sleep / power dialog, both themes). The panel must have edges: the dimmed
+    # sides at y=240 differ from it, else a uniform game floor under a sky (Gridmap v2 HUD) passed as a dialog.
+    if (ps <= 4 and abs(pm - top) >= 25
+            and all(abs(lum(x, 240) - pm) >= 25 for x in (120, 1160))):
         return dict(res, screen="dialog")
     ks, km = spread(((100, 340), (1200, 340), (100, 620), (1200, 620), (400, 450), (1000, 450)))
     ns, nm = spread(((300, 389), (640, 389), (1000, 389)))
