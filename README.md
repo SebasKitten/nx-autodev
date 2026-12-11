@@ -18,6 +18,18 @@ nx-autodev started as a fork of [sys-botbase](https://github.com/olliz0r/sys-bot
 - **Safer.** Optional access token, write-protected system folders, memory editing off by default, and a watchdog so a stuck client can't freeze it.
 - **Shows its state.** The HOME-button LED on the right Joy-Con / Pro Controller blinks fast during file transfers, fades while commands arrive, and blips while a game runs.
 
+### What the HOME-button LED means
+
+| LED | Meaning |
+|---|---|
+| Off | Idle, nothing happening |
+| Very fast blinking | A file is being copied to or from the console |
+| Slow fade in and out | The PC (or agent) is sending commands |
+| Short blip every 2 s | A game or app is running |
+| Long, bright pulse, repeating | **You need to do something on the console** (e.g. a clock or settings change the agent is not allowed to make); the agent tells you what |
+
+The LED is on the controller's HOME button (right Joy-Con or Pro Controller); controllers without a HOME LED show nothing.
+
 ### What a test loop looks like
 
 Made for the loop you repeat hundreds of times when porting a game or engine to the Switch, or developing a homebrew game or app:
