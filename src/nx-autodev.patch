@@ -61,10 +61,10 @@ index 8f907d9..957ac5a 100644
  }
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..0f64de2
+index 0000000..57944b9
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,1114 @@
+@@ -0,0 +1,1128 @@
 +// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
@@ -766,6 +766,20 @@ index 0000000..0f64de2
 +                }
 +            }
 +            pdmqryExit();
++        }
++        if (atid && strcmp(st, "asleep")) {   // a library applet the title itself launched (controller 0x1003, swkbd, error applet
++            // with the title alive) may not move pdm focus: any library-applet process (0100000000001xxx) other than qlaunch
++            // (1000) and overlayDisp (100c), which are always up, counts as in front. Unmeasured on hardware.
++            static u64 pids[96]; s32 np = 0;
++            if (R_SUCCEEDED(svcGetProcessList(&np, pids, 96))) {
++                for (s32 i = 0; i < np; i++) {
++                    u64 pg = 0;
++                    if (R_FAILED(pminfoGetProgramId(&pg, pids[i]))) continue;
++                    if ((pg & ~0xFFFULL) == 0x0100000000001000ULL && pg != 0x0100000000001000ULL && pg != 0x010000000000100CULL) {
++                        st = "applet"; front = pg; break;
++                    }
++                }
++            }
 +        }
 +        printf("FOCUS state=%s app=%016llx front=%016llx\n", st, (unsigned long long)atid, (unsigned long long)front);
 +        return 1;
