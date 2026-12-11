@@ -3,6 +3,7 @@
 ## 0.7.0 (2026-12-11)
 - New sysmodule command `focus` -> `FOCUS state=app|home|applet|asleep|none|unknown app=<id> front=<id>`: what is in front of the user, from the pdm focus events, not pixels. Measured on an Erista (HOS 22.5): the running title gets InFocus when it is in front and OutOfFocus within ~1 s when HOME, the close prompt or sleep covers it; sleep adds a PowerStateChange. The hold-POWER menu (an overlay) changes neither pdm nor the screen capture, so neither source can see it.
 - `focus` also reports `state=applet front=<id>` while a library-applet process (0100000000001xxx, other than qlaunch 1000 and overlayDisp 100c) is up with a title running: applets the title launches itself (controller 0x1003, swkbd, error applet with the title alive) may not move pdm focus. Counts as a dialog. Not yet measured on hardware.
+- `focus` reports `none`, not `asleep`, for a sleep event while no title runs: right after a reboot the newest pdm event can be a sleep event logged before the reboot (seen on the OLED).
 - `screen` and `wait --screen dialog|other`: with a title running and `focus` available, console state decides. `state=app` turns an image `dialog` into `other` (in-game HUD false holds); home/applet/asleep in front of a title turns an image `other` into `dialog`. New fields `focus`, `dialog_source` (`state` or `image`) and `image_screen` (when state overrode the image). Older sysmodules, or no answer: the image classifier decides (`dialog_source=image`).
 
 ## 0.6.10 (2026-12-11, swkit only; sysmodule unchanged at 0.6.9)

@@ -61,7 +61,7 @@ index 8f907d9..957ac5a 100644
  }
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..57944b9
+index 0000000..e25d7ee
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
 @@ -0,0 +1,1128 @@
@@ -755,7 +755,7 @@ index 0000000..57944b9
 +                    for (s32 i = got - 1; i >= 0; i--) {   // newest first
 +                        PdmPlayEvent* e = &ev[i];
 +                        if (e->play_event_type == PdmPlayEventType_PowerStateChange && e->event_data.power_state_change.value == 2) {
-+                            st = "asleep"; break;
++                            st = atid ? "asleep" : "none"; break;   // 0.7.0: a sleep event with no title running is stale (logged before a reboot: the console answering means it is awake)
 +                        }
 +                        if (e->play_event_type == PdmPlayEventType_Applet && e->event_data.applet.event_type == PdmAppletEventType_InFocus) {
 +                            front = ((u64)e->event_data.applet.program_id[0] << 32) | e->event_data.applet.program_id[1];

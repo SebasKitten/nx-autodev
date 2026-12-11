@@ -110,7 +110,8 @@ class FocusMergeTest(unittest.TestCase):
         self.assertEqual(self.m("error", "app")["screen"], "error")
 
     def test_fallbacks_to_image(self):
-        for state, tid in ((None, self.T), ("unknown", self.T), ("none", self.T), ("app", None)):
+        # ("asleep", None): stale pre-reboot sleep event with no title (the sysmodule now reports none there)
+        for state, tid in ((None, self.T), ("unknown", self.T), ("none", self.T), ("app", None), ("asleep", None)):
             r = self.m("dialog", state, tid)
             self.assertEqual((r["screen"], r["dialog_source"]), ("dialog", "image"))
 
