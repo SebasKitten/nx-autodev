@@ -120,7 +120,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.6.9`: `exefs.nsp` SHA-256 `0D68BA2658C10BAAC4D637A7E534C047A9F1063F298D08FFA809DED1A4B8FFFB` (idle: ~0.5 thread wakes/s with an application running). swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.7.0`: `exefs.nsp` SHA-256 `A29B76BDBB0F722BF296F7F2B2F97803AEFC74881CF3369696D66E9E52170746` (idle: ~0.5 thread wakes/s with an application running). swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy the release zip's `atmosphere/` (or this repo's `sd/` contents) to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -160,6 +160,7 @@ swkit doctor [--no-net] [--launch-warn N]    one report: reachability, sysmodule
                                              SD space, launches since boot, reboot plan, lease, nxlink, console -> PC stdio path
 swkit screen [--settle S]                    home(+tile) | hbmenu | dialog | error | start | lock3 | picker | dark | other
                                              (0.7.0: with a title running, console focus state decides dialog vs other; dialog_source=state|image; wait stays image-only)
+swkit focus                                  0.7.0: what is in front from console state: app | home | applet | asleep | none
                                              (--settle: two matching frames first; use before acting on dialog)
 swkit launch --title 0100XXXXXXXXXXXX       find the title's HOME tile (0-5), select it, launch (R held -> hbmenu), verify title
 swkit led [auto|off|on|slow|fast|triple|game|attention]
@@ -276,6 +277,10 @@ screenGrid [W H]           -> "GRID W H\n" + W*H*3 RGB bytes (default 160x90)
 pixelAt x y [x y ...]      -> "RRGGBB ..."                          screenHash -> "HASH <16 hex>"
 screenClass                -> "CLASS black|start|home|dialog|picker|lock3|other tile=<n|-1>"
 launchTile N [R|none]      -> "OK pid=.. title=.. ms=.. override=0|1 picker=n" | "ERR ...; no input sent"
+focus                      -> "FOCUS state=app|home|applet|asleep|none|unknown app=<tid> front=<program id>"  (0.7.0+; pdm focus events +
+                              library-applet processes; app = no system screen over the title)
+appTiles                   -> "TILES n=<k> <tid> ..."  (HOME tile order, most recent first; 0.6.8+)
+led [auto|off|on|slow|fast|triple|game|attention] -> "OK ..."  (HOME-button LED; auto = automatic, 0.6.9+)
 sysinfo                    -> "SYSINFO fw=.. ams=.. hw=.. uptime=.. battery=.. charger=.. perf=.. temp_mc=.. heap_free=.. heap_used=.. title=.. launches=.. wakes=.."  (wakes: sysmodule thread wakes since boot, 0.6.6+)
 perfStat                   -> "PERF cpu_hz= gpu_hz= emc_hz= soc_mc= pcb_mc= battery= charger= batt_ma= batt_avg_ma= batt_mv= fuel_gauge= perf= launches= title= uptime= us="
 sysCheck                   -> "CHECK sleep_handheld= sleep_console= screen_lock= theme= sd_free= sd_total= launches= uptime="

@@ -1049,6 +1049,17 @@ def cmd_screen(cfg, args):
     return out
 
 
+def cmd_focus(cfg, args):
+    """0.7.0: what is in front, from console state. focus=app: no system screen covers the title (a dialog the title
+    draws itself, e.g. hbmenu's NetLoader, still reads app). The hold-POWER overlay is invisible here."""
+    with Conn(cfg["host"], cfg["port"], timeout=10) as c:
+        f = focus_state(c)
+    if f is None:
+        raise SwkitError("focus needs nx-autodev 0.7.0 or newer on the console (swkit install-sysmodule ... --reboot)",
+                         EXIT_REFUSED)
+    return {"ok": True, **f}
+
+
 def cmd_hash(cfg, args):
     with Conn(cfg["host"], cfg["port"], timeout=20) as c:
         w, h, rgb = grab_grid(c)
@@ -3039,7 +3050,7 @@ def cmd_macro(cfg, args):
 
 # ---------------------------------------------------------------- 0.6.7: step files (`swkit do`) and --brief
 
-DO_READ_ONLY = {"info", "sysinfo", "shot", "grid", "pixel", "screen", "hash", "wait", "ls", "get", "tail", "crashes", "perf",
+DO_READ_ONLY = {"info", "sysinfo", "shot", "grid", "pixel", "screen", "hash", "focus", "wait", "ls", "get", "tail", "crashes", "perf",
                 "resources", "diff", "clip", "symbolize", "bench", "alert", "doctor"}
 DO_REFUSED = {"do": "no nested step files", "lease": "`do` takes and releases the lease itself",
               "setup": "run setup by hand", "install-sysmodule": "run install-sysmodule by hand"}
@@ -3371,6 +3382,7 @@ def build_parser():
     p.add_argument("--settle", type=float, default=0, metavar="S",
                    help="re-read until two frames agree (class, tile, image) for up to S s; use before acting on `dialog`")
     sp.add_parser("hash", help="64-bit difference hash of the screen")
+    sp.add_parser("focus", help="0.7.0: what is in front (app|home|applet|asleep|none) from console state")
     p = sp.add_parser("wait", help="wait for a screen class, a hash match, or any change")
     p.add_argument("--screen")
     p.add_argument("--tile", type=int)
@@ -3557,7 +3569,7 @@ def build_parser():
 
 COMMANDS = {
     "info": cmd_info, "sysinfo": cmd_sysinfo, "shot": cmd_shot, "grid": cmd_grid, "pixel": cmd_pixel, "screen": cmd_screen,
-    "hash": cmd_hash, "wait": cmd_wait, "press": cmd_press, "stick": cmd_stick, "touch": cmd_touch, "ls": cmd_ls,
+    "hash": cmd_hash, "focus": cmd_focus, "wait": cmd_wait, "press": cmd_press, "stick": cmd_stick, "touch": cmd_touch, "ls": cmd_ls,
     "get": cmd_get, "tail": cmd_tail, "put": cmd_put, "sync": cmd_sync, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
     "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "setup": cmd_setup, "install-sysmodule": cmd_install,
     "bench": cmd_bench, "mux": cmd_mux, "perf": cmd_perf, "doctor": cmd_doctor, "wake": cmd_wake, "symbolize": cmd_symbolize,

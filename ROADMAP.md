@@ -2,9 +2,12 @@
 
 ## Next
 - Classifier rules for the `error` class measured on Basic Black and on an Erista (measured on a Mariko, Basic White so far; the applet is black in both themes).
+- `focus` measured for Sleep (operator POWER press) and for applets a title launches itself (controller 0x1003, swkbd, error applet with the title alive).
 - Macro recording verified with a human on a physical controller (the virtual-controller path is verified).
 
 ## Done
+- 0.7.0: `focus` command (console state: pdm focus events + library-applet processes) decides `dialog` in `screen`; image classifier only as fallback; `swkit focus`. Device-tested on both consoles (GV2 HUD, HOME, NetLoader). Hold-POWER overlay and title-launched applets not measured.
+- 0.6.10: in-game HUD (Gridmap v2) no longer classified as `dialog` (panel-edge rule + fixture).
 - 0.6.9: automatic HOME LED (transfer / commands / app running), `led attention` for operator actions, build renamed to nx-autodev; `do` files device-tested.
 - 0.6.8: psm battery voltage (raw fuel gauge opt-in), `launch --title`, `screen --settle`, busy no longer reported as stock.
 - 0.6.0: watchdog, folder `get`, `tail -f`, `clip` (MP4), `settings` (Auto-Sleep), MCP server, faster Screen Lock unlock.

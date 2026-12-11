@@ -58,6 +58,8 @@ Inputs have no acknowledgement. `"ok": true` on an input only means the sysmodul
 | `dark` | black: display off, asleep, loading |
 | `other` | an app / game / settings / anything else |
 
+**Console state (0.7.0+).** With a title running, `screen` asks the sysmodule what is in front (`swkit focus`: `app`, `home`, `applet`, `asleep`, `none`) and lets that decide `dialog` vs `other`; the reply has `focus` and `dialog_source` (`state`, or `image` when the console can't tell / runs an older sysmodule), plus `image_screen` when state overrode the picture. `focus=app` means *no system screen covers the title*, not *no dialog on screen*: a dialog the title draws itself (hbmenu's NetLoader box; hbmenu runs under the forwarder title id) still reads `app`, so `wait --screen dialog` stays image-only. The hold-POWER menu is an overlay invisible to both sources: neither sees it.
+
 `home`, `start`, `dialog`, `lock3`, `picker` work in both the Basic White and Basic Black themes. For your own app's screens, record reference hashes once (`swkit hash`) and use `wait --hash H --max-dist N`, or `grid` / `pixel`.
 
 Timing: a command takes ~10 ms, `screen` ~60 ms, `shot` ~65 ms. Poll no faster than you need.

@@ -136,6 +136,22 @@ class KitBase(unittest.TestCase):
         return run(self.base + list(a), e)
 
 
+class FocusCmdTest(KitBase):
+    def test_focus(self):
+        old = mock_autodev.State.kit
+        try:
+            swkit._KIT.clear()
+            rc, r = self.sw("focus")
+            self.assertEqual(rc, swkit.EXIT_REFUSED, r)   # mock 0.6.9: refused, names the needed version
+            mock_autodev.State.kit = "0.7.0"
+            swkit._KIT.clear()
+            rc, r = self.sw("focus")
+            self.assertEqual((rc, r["state"]), (0, "home"), r)
+        finally:
+            mock_autodev.State.kit = old
+            swkit._KIT.clear()
+
+
 class KitTest(KitBase):
     def test_info(self):
         rc, r = self.sw("info")
