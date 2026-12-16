@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.8.4 (2026-12-16, not yet device-tested)
+## 0.8.5 (2026-12-16, not yet device-tested)
+- Client cap 3 -> 8: the initial TCP buffers are now 16+16 KiB (were 32+64) in the same 512 KiB bsd pool; they still grow on demand.
+- Over the cap the sysmodule drops only a client idle for 30 s or more. If all clients were active, the newcomer gets `ERR busy: 8 clients active, retry` instead of an active client being reset mid-command (WinError 10054 / "did not answer rebootCaps").
+- swkit: a busy refusal is retried with backoff for `SWKIT_BUSY_WAIT` s (default 20), then exits 3.
+- swkit: `info --expect-kit VER` (per-arm version check: one `kit= expect=` line, exit 5 on a mismatch).
+- README: audio capture gate steps.
+
+## 0.8.4 (2026-12-16, audio gate VALID on the OLED)
 - Fix: only the first audio stream per boot worked. After detaching a stream the main loop closed fd 1 (stdout); the next `accept()` returned fd 1, and that stream's detach then closed its own socket ("connection closed by console" on `clip --audio` / a second `audio`). stdout is now parked on the listener instead. swkit `audio` needs kit 0.8.4.
 
 ## 0.8.3 (2026-12-16, OLED: grcprobe video 151 / audio 236 pkts, audio 10 s VALID at peak -18 dBFS; 2nd stream per boot fails, see 0.8.4)

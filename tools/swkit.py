@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.8.4"
+VERSION = "0.8.5"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -94,7 +94,25 @@ class Conn:
     """One TCP connection to the nx-autodev sysmodule. `need` = minimum sysmodule version (checked once per console
     and process via rebootCaps); None skips the check (info / doctor, which report what they find)."""
 
-    def __init__(self, host, port=6000, timeout=10.0, need=MIN_KIT):
+    def __init__(self, host, port=6000, timeout=10.0, need=MIN_KIT, busy_wait=None):
+        # 0.8.5: the kit answers a client over its cap with "ERR busy" (it no longer resets an active client). Retry with
+        # backoff for busy_wait seconds (default SWKIT_BUSY_WAIT or 20) before giving up with EXIT_BUSY.
+        if busy_wait is None:
+            busy_wait = float(os.environ.get("SWKIT_BUSY_WAIT", "20"))
+        self._busy_wait, self._need, self._fresh = busy_wait, need, True
+        end, pause = time.monotonic() + busy_wait, 0.5
+        while True:
+            try:
+                self._open(host, port, timeout, need)
+                return
+            except SwkitError as e:
+                if e.code != EXIT_BUSY or time.monotonic() + pause > end:
+                    raise
+                log(f"[swkit] {host}: {e}; retrying in {pause:g} s")
+                time.sleep(pause)
+                pause = min(pause * 2, 4.0)
+
+    def _open(self, host, port, timeout, need):
         self.host, self.port, self.timeout = host, port, timeout
         try:
             self.s = socket.create_connection((host, port), timeout=timeout)
@@ -201,7 +219,23 @@ class Conn:
 
     def query(self, cmd, timeout=None) -> str:
         self.send(cmd)
-        return self.line(timeout)
+        ln = self.line(timeout)
+        if ln.startswith("ERR busy") and self._fresh:
+            # 0.8.5: the kit refused this connection at accept (cap); without a version check the refusal shows up as
+            # the reply to the first command. Reconnect with backoff and resend once the kit has room.
+            end, pause = time.monotonic() + self._busy_wait, 0.5
+            while ln.startswith("ERR busy") and time.monotonic() + pause <= end:
+                log(f"[swkit] {self.host}: {ln}; retrying in {pause:g} s")
+                time.sleep(pause)
+                pause = min(pause * 2, 4.0)
+                self.close()
+                self._open(self.host, self.port, self.timeout, None)
+                self.send(cmd)
+                ln = self.line(timeout)
+        if ln.startswith("ERR busy"):
+            raise SwkitError(f"console busy: {ln}", EXIT_BUSY)
+        self._fresh = False
+        return ln
 
 
 def _need_auth(ln: str):
@@ -232,10 +266,14 @@ def caps(conn: Conn) -> dict:
     # drops the least recently active one) or a busy reply used to be cached as kit False, so a console busy with
     # another client (clip loop) was reported as "stock sys-botbase". Those now raise EXIT_BUSY and are not cached.
     try:
-        conn.send("rebootCaps")
-        ln = conn.line(timeout=4)
-    except (SwkitError, OSError) as e:
-        raise SwkitError(f"console did not answer rebootCaps ({e}); busy with other clients (max 3) or a long "
+        ln = conn.query("rebootCaps", timeout=4)   # 0.8.5: query() retries a cap refusal ("ERR busy") on a fresh connection
+    except SwkitError as e:
+        if e.code == EXIT_BUSY:
+            raise
+        raise SwkitError(f"console did not answer rebootCaps ({e}); busy with other clients (kit cap: 3 before 0.8.5, 8 since) or a long "
+                         f"command? retry", EXIT_BUSY)
+    except OSError as e:
+        raise SwkitError(f"console did not answer rebootCaps ({e}); busy with other clients (kit cap: 3 before 0.8.5, 8 since) or a long "
                          f"command? retry", EXIT_BUSY)
     _need_auth(ln)
     if ln.startswith("ERR busy"):
@@ -882,6 +920,13 @@ def cmd_info(cfg, args):
     lease = read_lease(cfg)
     out["lease"] = lease if lease and lease["active"] else None
     out["alert"] = alert_path(cfg).exists()
+    want = getattr(args, "expect_kit", None)
+    if want:   # 0.8.5: one-line per-arm version check (installed kit vs the version the arm expects)
+        have = out.get("kit_version")
+        out["expect_kit"] = want
+        log(f"kit={have} expect={want} swkit={VERSION} {'OK' if have == want else 'MISMATCH'}")
+        if have != want:
+            raise SwkitError(f"kit version mismatch: console runs {have}, arm expects {want}", EXIT_REFUSED, **out)
     return out
 
 
@@ -3553,7 +3598,9 @@ def build_parser():
     ap.add_argument("--force-lease", metavar="REASON", help="reboot despite such a lease (a reason is required and reported)")
     ap.add_argument("--version", action="version", version=VERSION)
     sp = ap.add_subparsers(dest="cmd", required=True)
-    sp.add_parser("info", help="version, build features, running title, sysinfo, lease/alert state")
+    p = sp.add_parser("info", help="version, build features, running title, sysinfo, lease/alert state")
+    p.add_argument("--expect-kit", metavar="VER", help="per-arm check: exit 5 unless the console runs exactly this kit "
+                                                         "version (e.g. 0.8.5); prints one 'kit=<have> expect=<want>' line")
     p = sp.add_parser("sysinfo", help="firmware, Atmosphere, hw, battery, perf mode, temperature, heap, launches, wakes")
     p.add_argument("--wake-rate", type=float, default=0, metavar="S", help="also measure the sysmodule's idle wakes/s over S s")
     p = sp.add_parser("shot", help="save a JPEG screenshot")

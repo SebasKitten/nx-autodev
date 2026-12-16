@@ -58,6 +58,7 @@ class State:
     def vc(cls):
         return cls.video_capture if cls.kit >= "0.8.3" else cls.screenshot
     audio_begun = False   # 0.8.0: grc:d Begin done this boot
+    busy_left = 0         # 0.8.5: refuse this many connects with "ERR busy" (kit over its client cap)
 
 
 def _grid():
@@ -108,6 +109,11 @@ def _rprot(rel):
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         authed = False
+        if State.busy_left > 0:   # 0.8.5 cap: the kit answers the newcomer and closes it
+            State.busy_left -= 1
+            self.wfile.write(b"ERR busy: 8 clients active, retry\n")
+            self.wfile.flush()
+            return
 
         def reply(x):
             data = x if isinstance(x, bytes) else x.encode("utf-8") + b"\n"

@@ -154,6 +154,37 @@ class FocusCmdTest(KitBase):
 
 
 class AudioCmdTest(KitBase):
+    def test_expect_kit(self):
+        """0.8.5: info --expect-kit is the per-arm version check."""
+        swkit._KIT.clear()
+        old = mock_autodev.State.kit
+        mock_autodev.State.kit = "0.8.5"
+        try:
+            rc, r = self.sw("info", "--expect-kit", "0.8.5")
+            self.assertEqual(rc, 0, r)
+            swkit._KIT.clear()
+            rc, r = self.sw("info", "--expect-kit", "0.8.4")
+            self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+        finally:
+            mock_autodev.State.kit = old
+            swkit._KIT.clear()
+
+    def test_busy_retry(self):
+        """0.8.5: a kit over its client cap answers "ERR busy"; swkit retries, then gives up with EXIT_BUSY."""
+        swkit._KIT.clear()
+        mock_autodev.State.busy_left = 2
+        try:
+            rc, r = self.sw("info", env={"SWKIT_BUSY_WAIT": "10"})
+            self.assertEqual(rc, 0, r)
+            self.assertEqual(mock_autodev.State.busy_left, 0)
+            swkit._KIT.clear()
+            mock_autodev.State.busy_left = 100
+            rc, r = self.sw("info", env={"SWKIT_BUSY_WAIT": "0.6"})
+            self.assertEqual(rc, swkit.EXIT_BUSY, r)
+        finally:
+            mock_autodev.State.busy_left = 0
+            swkit._KIT.clear()
+
     def test_nacp_field(self):
         """0.8.3: video_capture is 0x3035; 0.8.0-0.8.2 read 0x3034 (screenshot). fwdd2: screenshot=2, video_capture=0."""
         mock_autodev.State.kit, mock_autodev.State.title = "0.8.3", "05BE40D400010000"
