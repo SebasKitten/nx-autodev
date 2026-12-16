@@ -61,10 +61,10 @@ index 8f907d9..957ac5a 100644
  }
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..e4f2af3
+index 0000000..e62760a
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,1472 @@
+@@ -0,0 +1,1474 @@
 +#include <stddef.h>
 +// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
@@ -773,7 +773,9 @@ index 0000000..e4f2af3
 +        s32 idx; rc = svcWaitSynchronization(&idx, &ev, 1, 100000000ll);
 +        if (R_SUCCEEDED(rc)) break;
 +        if (!__atomic_load_n(&ax_au_run, __ATOMIC_ACQUIRE)) {
-+            svcCloseHandle(ev); serviceClose(&ax_gs); ax_gs_open = 0; ax_gs_gen++; *abandoned = 1;
++            // close the handle only: serviceClose() first sends a sync CMIF close request, which queues behind the
++            // pending Transfer and blocks (OLED K1b 2026-12-16: stuck=1, abandon completed only after the title relaunched)
++            svcCloseHandle(ev); svcCloseHandle(ax_gs.session); memset(&ax_gs, 0, sizeof ax_gs); ax_gs_open = 0; ax_gs_gen++; *abandoned = 1;
 +            return MAKERESULT(Module_Kernel, KernelError_Cancelled);
 +        }
 +    }
