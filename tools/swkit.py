@@ -1186,6 +1186,7 @@ def cmd_grcprobe(cfg, args):
     the running title; video >0 but audio 0 -> recording runs, its audio feed is empty."""
     with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 3)) as c:
         beg = " begin=none" if getattr(args, "begin_none", False) else (" begin=skip" if args.no_begin else "")
+        beg += " force" if getattr(args, "force", False) else ""
         ln = c.query(f"grcProbe {args.stream} {int(args.seconds)}" + beg,
                      timeout=int(args.seconds) + 15)
     if ln.startswith("ERR"):
@@ -3785,6 +3786,7 @@ def build_parser():
     p.add_argument("seconds", type=int, nargs="?", default=5)
     p.add_argument("--no-begin", action="store_true", help="never call grcdBegin (refuse if none is recorded this boot)")
     p.add_argument("--begin-none", action="store_true", help="0.8.10 test: never call grcdBegin, no check (fresh boot: forces a blocking Transfer to test abandon)")
+    p.add_argument("--force", action="store_true", help="0.8.10 test (audio): skip the title / NACP checks; on HOME Transfer blocks and is abandoned")
     p = sp.add_parser("wait", help="wait for a screen class, a hash match, or any change")
     p.add_argument("--screen")
     p.add_argument("--tile", type=int)

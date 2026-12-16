@@ -61,10 +61,10 @@ index 8f907d9..957ac5a 100644
  }
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..4b8aa3e
+index 0000000..e4f2af3
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,1471 @@
+@@ -0,0 +1,1472 @@
 +#include <stddef.h>
 +// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
@@ -1088,22 +1088,23 @@ index 0000000..4b8aa3e
 +    if (!strcmp(c, "grcProbe")) {   // 0.8.2: grcProbe video|audio <seconds 1-30> [begin=auto|skip] -> "GRCPROBE stream=.. pkts=.. bytes=.. rc=.. stuck=.. begun=.. vc=.."
 +        int vid = argc > 1 && !strcmp(argv[1], "video"), aud = argc > 1 && !strcmp(argv[1], "audio");
 +        int secs = argc > 2 ? atoi(argv[2]) : 0, beg = 0;
-+        for (int i = 3; i < argc; i++) { if (!strcmp(argv[i], "begin=skip")) beg = 1; else if (!strcmp(argv[i], "begin=none")) beg = 2; }
++        int pforce = 0;   // 0.8.10 test mode: skip the title / NACP checks (no title running: Transfer blocks, exercises the abandon path)
++        for (int i = 3; i < argc; i++) { if (!strcmp(argv[i], "begin=skip")) beg = 1; else if (!strcmp(argv[i], "begin=none")) beg = 2; else if (!strcmp(argv[i], "force")) pforce = 1; }
 +        if (aud && ax_gs_gen >= AX_GS_GEN) { printf("ERR grc:d audio abandoned %u times this boot (buffers retired): reboot\n", ax_gs_gen); return 1; }
 +        if ((!vid && !aud) || secs < 1 || secs > 30) { printf("ERR grcProbe video|audio <seconds 1-30> [begin=auto|skip]\n"); return 1; }
 +        if (ax_au_tx_busy) { printf("ERR an audio stream is running\n"); return 1; }
 +        if (aud && ax_au_busy) { printf("ERR audio reader still inside grc:d from an earlier call (stuck until the title exits)\n"); return 1; }
 +        if (vid && ax_vp_busy) { printf("ERR video probe still inside grc:d from an earlier call (stuck until the title exits)\n"); return 1; }
 +        u64 apid = 0, atid = 0;
-+        if (R_FAILED(pmdmntGetApplicationProcessId(&apid)) || !apid || R_FAILED(pminfoGetProgramId(&atid, apid)) || !atid) { printf("ERR no title running\n"); return 1; }
++        if ((R_FAILED(pmdmntGetApplicationProcessId(&apid)) || !apid || R_FAILED(pminfoGetProgramId(&atid, apid)) || !atid) && !(pforce && aud)) { printf("ERR no title running\n"); return 1; }
 +        int vc = -1;
-+        if (g_cap_buf && R_SUCCEEDED(nsInitialize())) {
++        if (atid && g_cap_buf && R_SUCCEEDED(nsInitialize())) {
 +            u64 act = 0;
 +            if (R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, atid, (NsApplicationControlData*)g_cap_buf, sizeof(NsApplicationControlData), &act)) && act >= 0x4000)
 +                vc = ((const NsApplicationControlData*)g_cap_buf)->nacp.video_capture;   // 0.8.3: NacpStruct field (0x3035); 0x3034 is screenshot
 +            nsExit();
 +        }
-+        if (vc == 0) { printf("ERR title %016llx has video capture off (NACP video_capture=0)\n", (unsigned long long)atid); return 1; }
++        if (vc == 0 && !(pforce && aud)) { printf("ERR title %016llx has video capture off (NACP video_capture=0)\n", (unsigned long long)atid); return 1; }
 +        if (!ax_au_open) { if (R_FAILED(grcdInitialize())) { printf("ERR grc:d unavailable\n"); return 1; } ax_au_open = 1; }
 +        const char* begun;
 +        if (ax_au_ensure_begin(beg, &begun)) return 1;
