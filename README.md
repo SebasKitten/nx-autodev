@@ -120,7 +120,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.8.5`: `exefs.nsp` SHA-256 `90D0CD50F3AF4F7CD555C48A2B09110AEAA693271C5DFB45FD4E8D65B89A8837` (not yet device-tested; 0.8.4 was `1BE4E29E35D2E31A148C4DB39CE417D7734C30BF1381722FA857DACFC525FEBB`, streams work on the OLED but some captures were digital silence; 0.8.1 was `149E5B9D5C3E07572C27391095700076B402973FF0878E2CDA64C91A390BF553`; 0.7.0 was `A29B76BDBB0F722BF296F7F2B2F97803AEFC74881CF3369696D66E9E52170746`) (idle: ~0.5 thread wakes/s with an application running). swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.8.6`: `exefs.nsp` SHA-256 `10344600B5764F84088C9CFD8E488D6F4F5AED7EB2DFFD39D12A9BDA95F70F93` (not yet device-tested; 0.8.5 was `90D0CD50F3AF4F7CD555C48A2B09110AEAA693271C5DFB45FD4E8D65B89A8837`, 8 clients work on the OLED but audio streams dropped up to 39 % of packets; 0.8.4 was `1BE4E29E35D2E31A148C4DB39CE417D7734C30BF1381722FA857DACFC525FEBB`, streams work on the OLED but some captures were digital silence; 0.8.1 was `149E5B9D5C3E07572C27391095700076B402973FF0878E2CDA64C91A390BF553`; 0.7.0 was `A29B76BDBB0F722BF296F7F2B2F97803AEFC74881CF3369696D66E9E52170746`) (idle: ~0.5 thread wakes/s with an application running). swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy the release zip's `atmosphere/` (or this repo's `sd/` contents) to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -259,14 +259,14 @@ Measured over Wi-Fi (OLED / Erista): command 2.4–2.7 ms, 10 pipelined commands
 
 Clients: since 0.8.5 the sysmodule accepts 8 clients (0.3.3–0.8.4: 3). Over the cap it drops a client idle for ≥30 s; if every client was active in the last 30 s, the newcomer gets `ERR busy` and swkit retries with backoff for `SWKIT_BUSY_WAIT` s (default 20) before exiting 3. Before 0.8.5 the oldest client was reset even mid-command (WinError 10054 / "did not answer rebootCaps").
 
-Per-arm version check: `swkit info --expect-kit 0.8.5` prints one `kit=<have> expect=<want> OK|MISMATCH` line and exits 5 on a mismatch.
+Per-arm version check: `swkit info --expect-kit 0.8.6` prints one `kit=<have> expect=<want> OK|MISMATCH` line and exits 5 on a mismatch.
 
 ### Audio capture gate (grc:d)
 Before trusting `audio` / `clip --audio` on a console, run once per kit version and title build:
 1. `swkit info --expect-kit <ver>` (0.8.4 or newer: earlier kits break the second stream per boot).
 2. Title NACP `video_capture` (offset 0x3035, not 0x3034 = screenshot) must be non-zero: `swkit grcprobe video 3` refuses with "NACP video_capture=0" otherwise. Forwarders must set it.
 3. Title running for ≥30 s (not HOME): `swkit grcprobe audio 5` → `pkts` > 0, `stuck` 0.
-4. `swkit audio a.wav --seconds 10` → `ok` true, `drops` 0, `first_sound_s` 0 and `peak_dbfs` above −60 while the title makes sound. Packet counts alone prove nothing: grc:d has delivered all-zero PCM with rc 0 / drops 0 while the title played sound (OLED 2026-12-16, cause open). Since 0.8.5 swkit reports that as `ok: false` "digital silence" (`clip --audio`: `audio_error`).
+4. `swkit audio a.wav --seconds 10` → `ok` true, `drop_pct` 0 (each dropped packet is a ~21 ms hole spliced out of the WAV), `first_sound_s` 0 and `peak_dbfs` above −60 while the title makes sound. Packet counts alone prove nothing: grc:d has delivered all-zero PCM with rc 0 / drops 0 while the title played sound (OLED 2026-12-16, cause open). Since 0.8.5 swkit reports that as `ok: false` "digital silence" (`clip --audio`: `audio_error`).
 5. `swkit clip c.mp4 --seconds 10 --audio` → ffprobe shows h264 + aac streams.
 VALID = all five. Keep the default reader core (2); core 0 dropped ~4 % of packets under a busy game (OLED, 2026-12-16). grc:d `Begin` runs once per boot (the kit tracks it); a reader blocked inside grc:d returns only when the title sends data or exits, so commands time out and report `stuck=1`, and later calls are refused until then.
 
@@ -292,7 +292,7 @@ screenGrid [W H]           -> "GRID W H\n" + W*H*3 RGB bytes (default 160x90)
 pixelAt x y [x y ...]      -> "RRGGBB ..."                          screenHash -> "HASH <16 hex>"
 screenClass                -> "CLASS black|start|home|dialog|picker|lock3|other tile=<n|-1>"
 launchTile N [R|none]      -> "OK pid=.. title=.. ms=.. override=0|1 picker=n" | "ERR ...; no input sent"
-audioStream <s> [core=] [prio=] [force] [begin=skip] -> "AUDIO rate=48000 ch=2 bits=16 seconds= core= begun=new|boot", then (u32 LE len + PCM s16)*, 0, "AUDIO END bytes= pkts= frames= drops= ts0= ts1= rc= stuck=", connection closes (0.8.0+)
+audioStream <s> [core=] [prio=] [force] [begin=skip] -> "AUDIO rate=48000 ch=2 bits=16 seconds= core= begun=new|boot|proc sndbuf= ring=" (sndbuf / ring since 0.8.6), then (u32 LE len + PCM s16)*, 0, "AUDIO END bytes= pkts= frames= drops= ts0= ts1= rc= stuck=", connection closes (0.8.0+)
 focus                      -> "FOCUS state=app|home|applet|asleep|none|unknown app=<tid> front=<program id>"  (0.7.0+; pdm focus events +
                               library-applet processes; app = no system screen over the title)
 appTiles                   -> "TILES n=<k> <tid> ..."  (HOME tile order, most recent first; 0.6.8+)

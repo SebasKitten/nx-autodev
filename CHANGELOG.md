@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.8.5 (2026-12-16, not yet device-tested)
+## 0.8.6 (2026-12-16, not yet device-tested)
+- Fix: audio streams dropped packets under load (OLED 0.8.5: 1812 of 4644, 39 %; the 60 s WAV took 100 s and is spliced). Likely cause (0.8.4 with 32 KiB had 0 drops; not yet re-measured): 0.8.5 cut the initial TCP send buffer to 16 KiB for every socket. The audio socket now sets its own 128 KiB send buffer, and the reader ring is 256 KiB (1.36 s; was 0.68 s). The `AUDIO` header reports `sndbuf=` and `ring=`.
+- swkit `audio`: `drop_pct`, and `sndbuf` when the kit reports it.
+
+## 0.8.5 (2026-12-16; 8 clients and ERR busy work on the OLED, audio drops 39 %)
 - Client cap 3 -> 8: the initial TCP buffers are now 16+16 KiB (were 32+64) in the same 512 KiB bsd pool; they still grow on demand.
 - Over the cap the sysmodule drops only a client idle for 30 s or more. If all clients were active, the newcomer gets `ERR busy: 8 clients active, retry` instead of an active client being reset mid-command (WinError 10054 / "did not answer rebootCaps").
 - swkit: a busy refusal is retried with backoff for `SWKIT_BUSY_WAIT` s (default 20), then exits 3.

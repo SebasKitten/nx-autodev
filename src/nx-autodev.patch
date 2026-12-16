@@ -61,10 +61,10 @@ index 8f907d9..957ac5a 100644
  }
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..f1a60ba
+index 0000000..797e71d
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,1364 @@
+@@ -0,0 +1,1370 @@
 +#include <stddef.h>
 +// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
@@ -721,7 +721,9 @@ index 0000000..f1a60ba
 +//  - grcdTransfer hangs unless the running application allows video capture (NACP video_capture, 0x3035, != 0): checked first.
 +//  - grcdBegin must run once per boot, from any session: a second Begin asserts grc; without it Transfer blocks. 0.8.1:
 +//    Begin is called before the first Transfer unless sdmc:/config/nx-autodev/grcd_begun records a Begin in this boot (boot = network clock - uptime, +-120 s), so a kit reload never calls it twice: it refuses instead.
-+#define AX_AU_RING 0x20000   // 128 KB = 0.68 s of audio between the reader and the sender
++#define AX_AU_RING 0x40000   // 256 KB = 1.36 s of audio between the reader and the sender (0.8.6: was 128 KB = 0.68 s; OLED 0.8.5 sil1 dropped 39 % of packets). pool_partition 2: keep the BSS growth small
++#define AX_AU_CHUNK 0x20000  // largest chunk per length header (swkit rejects > 0x20000)
++#define AX_AU_SNDBUF 0x20000 // 0.8.6: send buffer of the audio socket only (0.8.5 cut every socket's initial tx buffer to 16 KB)
 +#define AX_AU_PKT 0x1000
 +#define AX_AU_BEGUN "sdmc:/config/nx-autodev/grcd_begun"
 +static u8 ax_au_ring[AX_AU_RING] __attribute__((aligned(0x1000)));
@@ -806,6 +808,7 @@ index 0000000..f1a60ba
 +            svcSleepThread(10000000ll); continue;
 +        }
 +        u32 o = (u32)(r % AX_AU_RING); u32 k = (u32)(avail > AX_AU_RING - o ? AX_AU_RING - o : avail);
++        if (k > AX_AU_CHUNK) k = AX_AU_CHUNK;
 +        u8 hdr[4] = { (u8)k, (u8)(k >> 8), (u8)(k >> 16), (u8)(k >> 24) };
 +        if (!ax_send_all(fd, hdr, 4) || !ax_send_all(fd, ax_au_ring + o, k)) ok = 0;
 +        __atomic_store_n(&ax_au_rd, r + k, __ATOMIC_RELEASE);
@@ -968,7 +971,10 @@ index 0000000..f1a60ba
 +            printf("ERR no audio from grc:d within 3 s (rc=0x%x stuck=%d)\n", ax_au_rc, !ok);
 +            return 1;
 +        }
-+        printf("AUDIO rate=48000 ch=2 bits=16 seconds=%d core=%d begun=%s\n", secs, core, begun);
++        int sb = AX_AU_SNDBUF; socklen_t sbl = sizeof sb;
++        setsockopt(g_client_fd, SOL_SOCKET, SO_SNDBUF, &sb, sizeof sb);
++        sb = 0; getsockopt(g_client_fd, SOL_SOCKET, SO_SNDBUF, &sb, &sbl);
++        printf("AUDIO rate=48000 ch=2 bits=16 seconds=%d core=%d begun=%s sndbuf=%d ring=%d\n", secs, core, begun, sb, AX_AU_RING);
 +        fflush(stdout);
 +        // the stream runs on its own thread with this socket: the main loop keeps serving other clients (clip --audio
 +        // captures the screen on a second connection at the same time)
@@ -1625,7 +1631,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..4436e8f 100644
+index 92e6283..05030ac 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -1652,7 +1658,7 @@ index 92e6283..4436e8f 100644
 +#define HEAP_SIZE 0x00200000
 +#define THREAD_SIZE 0x8000   /* nx-autodev: was 0x1A000 x4 (425 KB of the 2 MiB heap) for the freeze / touch / key / click threads; the key / click threads are now created on first use, the freeze thread only with allow_memory */
  #define VERSION_S "2.5"
-+#define AX_KIT_VERSION "0.8.5"   // reported by rebootCaps (kit=)
++#define AX_KIT_VERSION "0.8.6"   // reported by rebootCaps (kit=)
 +static char* g_cap_buf; static const u64 CAP_SIZE = 0x7D000;   // nx-autodev: the debug capture needs the stock 0x7D000 buffer (smaller sizes are refused with rc 0x668ce); reserved ONCE at start, before the heap fragments, never freed
  
  typedef enum {

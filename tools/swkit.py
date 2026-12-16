@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.8.5"
+VERSION = "0.8.6"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -2991,6 +2991,10 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start
     res = {"ok": True, "audio": str(out.resolve()), "bytes": total, "s": round(total / AUDIO_BPS, 3),
            "begun": hdr.get("begun"), "core": hdr.get("core"), "pkts": end.get("pkts"), "drops": end.get("drops", 0),
            "stuck": end.get("stuck", 0), **lv.result()}
+    pk = res["pkts"] or 0
+    res["drop_pct"] = round(100 * (res["drops"] or 0) / pk, 1) if pk else 0.0   # each drop = one ~21 ms grc:d packet spliced out
+    if hdr.get("sndbuf") is not None:
+        res["sndbuf"] = hdr.get("sndbuf")
     if total and res["first_sound_s"] is None:
         # 0.8.5: grc:d can deliver all-zero PCM with rc 0 / drops 0 while the title plays sound (OLED 2026-12-16,
         # cause open). Never report that as a good recording.
