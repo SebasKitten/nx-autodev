@@ -35,12 +35,16 @@ PROTECTED = ("atmosphere/", "bootloader/", "nintendo/", "emummc/", "config/nx-au
 READ_PROTECTED = ("nintendo/", "emummc/", "backup/", "config/nx-autodev/")
 
 
+def _kv(v):   # numeric version compare ("0.8.10" > "0.8.9")
+    return tuple(int(x) for x in str(v).split(".") if x.isdigit())
+
 class State:
     title = ""
     jpeg = JPEG_1PX
     sd = None
     token = None
     kit = "0.6.9"   # version reported by rebootCaps
+    grcd_gen = 0      # 0.8.10: abandoned grc:d audio sessions this boot
     led = "off"     # 0.6.8 HOME LED state
     grid = None   # (w, h, rgb) served by screenGrid / pixelAt / screenClass (default: black 160x90)
     boot = ["BOOT hw=mariko mode=sys autoboot=1 autoboot_list=0 reboot_payload=none reboot_fn=payload emummc_ini=0",
@@ -56,7 +60,7 @@ class State:
 
     @classmethod
     def vc(cls):
-        return cls.video_capture if cls.kit >= "0.8.3" else cls.screenshot
+        return cls.video_capture if _kv(cls.kit) >= _kv("0.8.3") else cls.screenshot
     audio_begun = False   # 0.8.0: grc:d Begin done this boot
     audio_silent = False  # 0.8.5: deliver all-zero PCM (grc:d digital silence seen on the OLED)
     busy_left = 0         # 0.8.5: refuse this many connects with "ERR busy" (kit over its client cap)
@@ -202,10 +206,10 @@ class Handler(socketserver.StreamRequestHandler):
                 reply("PERF cpu_hz=1020000000 gpu_hz=768000000 emc_hz=1600000000 soc_mc=41500 pcb_mc=38250 battery=100 charger=1 "
                       "batt_ma=-850 batt_avg_ma=-830 batt_mv=4100 fuel_gauge=1 perf=0 launches=%d title=%s uptime=%d us=5800"
                       % (State.launches, (State.title or "0" * 16).lower(), int(time.time() - T0 + 600)))
-            elif cmd == "focus" and State.kit >= "0.7.0":   # 0.7.0: title in front when one runs, else HOME
+            elif cmd == "focus" and _kv(State.kit) >= _kv("0.7.0"):   # 0.7.0: title in front when one runs, else HOME
                 reply("FOCUS state=%s app=%s front=%s" % ("app" if State.title else "home", (State.title or "0" * 16).lower(),
                       (State.title or "0100000000001000").lower()))
-            elif cmd == "grcProbe" and State.kit >= "0.8.2":   # 0.8.2: packet counts only
+            elif cmd == "grcProbe" and _kv(State.kit) >= _kv("0.8.2"):   # 0.8.2: packet counts only
                 secs = int(a[1]) if len(a) > 1 and a[1].isdigit() else 0
                 if not a or a[0] not in ("video", "audio") or not 1 <= secs <= 30:
                     reply("ERR grcProbe video|audio <seconds 1-30> [begin=auto|skip]")
@@ -219,9 +223,13 @@ class Handler(socketserver.StreamRequestHandler):
                     begun = "proc" if State.audio_begun else "new"
                     State.audio_begun = True
                     pk = secs * (30 if a[0] == "video" else 47)
+                    ab = 0
+                    if "begin=none" in a and a[0] == "audio" and _kv(State.kit) >= _kv("0.8.10"):   # blocked Transfer, abandoned
+                        pk, ab, begun = 0, 1, "none"; State.grcd_gen += 1
                     reply("GRCPROBE stream=%s seconds=%d pkts=%d bytes=%d rc=0x0 stuck=0 begun=%s vc=%d title=%s"
-                          % (a[0], secs, pk, pk * 4096, begun, State.vc(), State.title.lower()))
-            elif cmd == "audioStream" and State.kit >= "0.8.0":   # 0.8.0: 1 kHz sine, chunked like the sysmodule
+                          % (a[0], secs, pk, pk * 4096, begun, State.vc(), State.title.lower())
+                          + (" abandoned=%d gen=%d" % (ab, State.grcd_gen) if _kv(State.kit) >= _kv("0.8.10") else ""))
+            elif cmd == "audioStream" and _kv(State.kit) >= _kv("0.8.0"):   # 0.8.0: 1 kHz sine, chunked like the sysmodule
                 secs = int(a[0]) if a and a[0].isdigit() else 0
                 kv = dict(x.split("=", 1) for x in a[1:] if "=" in x)
                 if not 1 <= secs <= 600:
@@ -254,8 +262,9 @@ class Handler(socketserver.StreamRequestHandler):
                     reply("AUDIO END bytes=%d pkts=%d frames=%d drops=0 ts0=1000 ts1=%d rc=0x0 stuck=0"
                           % (sent, pkts, sent // 4, 1000 + secs * 1000000)
                           + (" ring_hi=8192 send_max_ms=12 send_slow=0 send_ms=40 full_ms=0 gaps=1 tl=%d" % secs
-                             if State.kit >= "0.8.9" else ""))
-                    if State.kit >= "0.8.9":   # one synthetic gap at 1.0 s in the kept stream (192000 bytes), 4096 bytes long
+                             if _kv(State.kit) >= _kv("0.8.9") else "")
+                          + (" abandoned=0 gen=%d" % State.grcd_gen if _kv(State.kit) >= _kv("0.8.10") else ""))
+                    if _kv(State.kit) >= _kv("0.8.9"):   # one synthetic gap at 1.0 s in the kept stream (192000 bytes), 4096 bytes long
                         reply("AUDIO TL " + "".join("%d,0,8,12,3;" % i for i in range(secs)))
                         reply("AUDIO GAPS 192000:4096,")
                         reply("AUDIO DONE")

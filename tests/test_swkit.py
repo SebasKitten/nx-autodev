@@ -188,6 +188,16 @@ class AudioCmdTest(KitBase):
             self.assertEqual(r["gaps"], [[1.0, 0.021]])
             self.assertEqual((r["send_max_ms"], r["wifi_bars_min"]), (12, 3))
             self.assertTrue(os.path.exists(r["raw"]) and os.path.exists(r["meta"]))
+            mock_autodev.State.kit = "0.8.10"   # abandonable Transfer: counters in END and GRCPROBE (numeric version compare)
+            swkit._KIT.clear()
+            mock_autodev.State.grcd_gen = 0
+            rc, r = self.sw("grcprobe", "audio", "1", "--begin-none")
+            self.assertNotEqual(rc, 0, r)   # no packets
+            self.assertIn("pkts", r, r)
+            self.assertEqual((r["pkts"], r["abandoned"], r["gen"], r["begun"]), (0, 1, 1, "none"))
+            rc, r = self.sw("audio", os.path.join(self.tmp, "n.wav"), "--seconds", "1", "--preroll", "0")
+            self.assertEqual(rc, 0, r)
+            self.assertEqual((r["abandoned"], r["grcd_gen"]), (0, 1))
             mock_autodev.State.kit = "0.8.5"
             swkit._KIT.clear()
             mock_autodev.State.audio_silent = True

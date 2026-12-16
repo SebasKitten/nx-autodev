@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.8.9"
+VERSION = "0.8.10"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -1185,7 +1185,8 @@ def cmd_grcprobe(cfg, args):
     """0.8.2: read one grc:d stream for N s and count packets (no data kept). video pkts=0 -> no recording session for
     the running title; video >0 but audio 0 -> recording runs, its audio feed is empty."""
     with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 3)) as c:
-        ln = c.query(f"grcProbe {args.stream} {int(args.seconds)}" + (" begin=skip" if args.no_begin else ""),
+        beg = " begin=none" if getattr(args, "begin_none", False) else (" begin=skip" if args.no_begin else "")
+        ln = c.query(f"grcProbe {args.stream} {int(args.seconds)}" + beg,
                      timeout=int(args.seconds) + 15)
     if ln.startswith("ERR"):
         raise SwkitError(f"grcprobe: {ln[4:]}", EXIT_REFUSED)
@@ -1195,7 +1196,8 @@ def cmd_grcprobe(cfg, args):
     pk = int(kv.get("pkts", 0))
     return {"ok": pk > 0, "stream": kv.get("stream"), "pkts": pk, "bytes": int(kv.get("bytes", 0)),
             "rc": kv.get("rc"), "stuck": int(kv.get("stuck", 0)), "begun": kv.get("begun"), "vc": int(kv.get("vc", -1)),
-            "title": str(kv.get("title", "")).upper()}
+            "title": str(kv.get("title", "")).upper(),
+            **({"abandoned": int(kv["abandoned"]), "gen": int(kv.get("gen", 0))} if "abandoned" in kv else {})}
 
 
 def cmd_hash(cfg, args):
@@ -3074,6 +3076,8 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=44, force=False, on_start
     res = {"ok": True, "audio": str(out.resolve()), "bytes": total, "s": round(total / AUDIO_BPS, 3),
            "begun": hdr.get("begun"), "core": hdr.get("core"), "pkts": end.get("pkts"), "drops": end.get("drops", 0),
            "stuck": end.get("stuck", 0), **lv.result()}
+    if end.get("abandoned") is not None:   # 0.8.10: pending grc:d Transfers abandoned (session closed) by this stream; gen = this boot
+        res["abandoned"] = end.get("abandoned"); res["grcd_gen"] = end.get("gen")
     pk = res["pkts"] or 0
     res["drop_pct"] = round(100 * (res["drops"] or 0) / pk, 1) if pk else 0.0   # each drop = one ~21 ms grc:d packet spliced out
     if hdr.get("sndbuf") is not None:
@@ -3780,6 +3784,7 @@ def build_parser():
     p.add_argument("stream", choices=("video", "audio"))
     p.add_argument("seconds", type=int, nargs="?", default=5)
     p.add_argument("--no-begin", action="store_true", help="never call grcdBegin (refuse if none is recorded this boot)")
+    p.add_argument("--begin-none", action="store_true", help="0.8.10 test: never call grcdBegin, no check (fresh boot: forces a blocking Transfer to test abandon)")
     p = sp.add_parser("wait", help="wait for a screen class, a hash match, or any change")
     p.add_argument("--screen")
     p.add_argument("--tile", type=int)
