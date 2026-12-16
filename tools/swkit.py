@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.8.6"
+VERSION = "0.8.7"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -2964,13 +2964,18 @@ class AudioLevels:
                 "first_sound_s": round(self.first, 2) if self.first is not None else None, "zero_s": self.zero_s}
 
 
-def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start=None, no_begin=False) -> dict:
+def audio_stream(cfg, seconds, out: Path, core=2, prio=44, force=False, on_start=None, no_begin=False, preroll=0.0) -> dict:
     """Record the running title's final audio mix (grc:d game-recording feed) into a WAV. on_start(t) gets the PC
     monotonic time the stream header arrived (~ the first sample, for muxing). Needs nx-autodev 0.8.0 and a title whose
     NACP allows video capture."""
     out = Path(out)
+    # 0.8.7 pre-roll: grc:d sometimes starts silent (OLED 0.8.6: first sound at 4.77 s, 0.8.5: 0 s); record the extra
+    # seconds first and keep them out of the WAV (their level summary is reported as preroll_first_sound_s).
+    import math
+    pre = max(0, math.ceil(preroll)) if preroll else 0
+    skip = pre * AUDIO_BPS
     with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 4)) as c:   # 0.8.0 no Begin; 0.8.0-0.8.2 wrong NACP byte; 0.8.0-0.8.3 only one stream per boot (fd 1 reuse)
-        c.send(f"audioStream {int(seconds)} core={int(core)} prio={int(prio)}" + (" force" if force else "")
+        c.send(f"audioStream {int(seconds) + pre} core={int(core)} prio={int(prio)}" + (" force" if force else "")
                + (" begin=skip" if no_begin else ""))
         ln = c.line(timeout=12)   # setup: NACP check + up to 2 x 3 s waiting for grc:d
         if ln.startswith("ERR"):
@@ -2982,7 +2987,18 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start
         if on_start:
             on_start(t_start)
         total = 0
-        lv = AudioLevels()
+        lv, lv0 = AudioLevels(), AudioLevels()
+        left = [skip]
+
+        def sink(b):
+            if left[0]:
+                k = min(left[0], len(b))
+                lv0.feed(b[:k])
+                left[0] -= k
+                b = b[k:]
+            if b:
+                f.write(b)
+                lv.feed(b)
         with open(out, "wb") as f:
             f.write(wav_header(0))
             while True:
@@ -2991,8 +3007,9 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start
                     break
                 if n > 0x20000:
                     raise SwkitError(f"audio: bad chunk length {n}")
-                c.stream(n, lambda b: (f.write(b), lv.feed(b)), idle=15)
-                total += n
+                k0 = left[0]
+                c.stream(n, sink, idle=15)
+                total += n - min(k0, n)
             f.seek(0)
             f.write(wav_header(total))
         end = parse_kv(c.line(timeout=5))
@@ -3003,6 +3020,11 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start
     res["drop_pct"] = round(100 * (res["drops"] or 0) / pk, 1) if pk else 0.0   # each drop = one ~21 ms grc:d packet spliced out
     if hdr.get("sndbuf") is not None:
         res["sndbuf"] = hdr.get("sndbuf")
+    if end.get("ring_hi") is not None:
+        res["ring_hi"] = end.get("ring_hi")
+    if pre:
+        res["preroll_s"] = pre
+        res["preroll_first_sound_s"] = lv0.result()["first_sound_s"]
     if total and res["first_sound_s"] is None:
         # 0.8.5: grc:d can deliver all-zero PCM with rc 0 / drops 0 while the title plays sound (OLED 2026-12-16,
         # cause open). Never report that as a good recording.
@@ -3033,7 +3055,7 @@ def cmd_audio(cfg, args):
     """0.8.0: record what the console plays (the running title's final mix) into a WAV, PCM s16 stereo 48 kHz.
     Read-only for the console's UI; the first use after a boot starts grc:d's game-recording feed (until the reboot)."""
     return audio_stream(cfg, args.seconds, Path(args.output), core=args.core, prio=args.prio, force=args.force,
-                        no_begin=args.no_begin)
+                        no_begin=args.no_begin, preroll=args.preroll)
 
 
 # ---------------------------------------------------------------- 0.5.0: wake, doctor
@@ -3825,7 +3847,9 @@ def build_parser():
     p.add_argument("output", help="out.wav")
     p.add_argument("--seconds", type=float, default=10.0, help="1-600")
     p.add_argument("--core", type=int, default=2, choices=range(4), help="console core of the reader thread (default 2, off core 3)")
-    p.add_argument("--prio", type=int, default=63, help="reader thread priority 44-63 (63 = lowest, default)")
+    p.add_argument("--prio", type=int, default=44, help="reader thread priority 44-63 (63 = lowest; default 44 since 0.8.7)")
+    p.add_argument("--preroll", type=float, default=6.0, metavar="S",
+                   help="record S extra seconds first and discard them (grc:d sometimes starts silent: 4.8 s seen on the OLED; default 6)")
     p.add_argument("--force", action="store_true", help="try even when the title's NACP cannot be read (grc:d hangs if capture is off)")
     p.add_argument("--no-begin", action="store_true", help="never call grcdBegin (refuses unless one is recorded for this boot)")
     p = sp.add_parser("doctor", help="check everything that breaks unattended use (console settings, reboot setup, firewall)")

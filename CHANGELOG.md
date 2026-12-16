@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.7 (2026-12-16, not yet device-tested)
+- Fix (likely cause of audio drops): the stream sender ran on the reader's core and priority (default core 2 = a game core, priority 63 = lowest), so a busy game starved it and the ring overflowed (OLED: 0.8.5 39 %, 0.8.6 14 % with the 128 KiB send buffer applied). The sender now runs on core 3 at 0x2C; swkit's default reader priority is 44. `AUDIO END` reports `ring_hi=` (ring high-water bytes).
+- swkit `audio --preroll S` (default 6): records S extra seconds and discards them; grc:d sometimes starts silent (first sound 4.77 s on the OLED with 0.8.6, 0 s with 0.8.5). Reports `preroll_s`, `preroll_first_sound_s`. `clip --audio` does not pre-roll.
+
 ## 0.8.6 (2026-12-16, not yet device-tested)
 - Fix: audio streams dropped packets under load (OLED 0.8.5: 1812 of 4644, 39 %; the 60 s WAV took 100 s and is spliced). Likely cause (0.8.4 with 32 KiB had 0 drops; not yet re-measured): 0.8.5 cut the initial TCP send buffer to 16 KiB for every socket. The audio socket now sets its own 128 KiB send buffer, and the reader ring is 256 KiB (1.36 s; was 0.68 s). The `AUDIO` header reports `sndbuf=` and `ring=`.
 - swkit `audio`: `drop_pct`, and `sndbuf` when the kit reports it.
