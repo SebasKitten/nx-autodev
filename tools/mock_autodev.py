@@ -200,6 +200,8 @@ class Handler(socketserver.StreamRequestHandler):
                     reply("ERR audioStream <seconds 1-600> [core=0-3] [prio=44-63] [force]")
                 elif not State.title:
                     reply("ERR no title running")
+                elif kv.get("begin") == "skip" and not State.audio_begun:
+                    reply("ERR begin=skip but no grcdBegin is recorded for this boot (Transfer would block)")
                 elif State.video_capture == 0:
                     reply("ERR title %s has video capture off (NACP 0x3034=0): grc:d gives no audio" % State.title.lower())
                 else:

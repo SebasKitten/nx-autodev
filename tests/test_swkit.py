@@ -168,7 +168,7 @@ class AudioCmdTest(KitBase):
         self.assertEqual(rc, swkit.EXIT_REFUSED, r)
 
     def test_wav(self):
-        mock_autodev.State.kit, mock_autodev.State.title = "0.8.0", "0100000000010000"
+        mock_autodev.State.kit, mock_autodev.State.title = "0.8.1", "0100000000010000"
         p = os.path.join(self.tmp, "a.wav")
         rc, r = self.sw("audio", p, "--seconds", "1")
         self.assertEqual((rc, r["bytes"], r["s"], r["begun"]), (0, 192000, 1.0, "new"), r)
@@ -181,7 +181,7 @@ class AudioCmdTest(KitBase):
         self.assertEqual((rc, r["begun"]), (0, "boot"), r)   # second call: no new Begin
 
     def test_refusals(self):
-        mock_autodev.State.kit = "0.8.0"
+        mock_autodev.State.kit = "0.8.1"
         mock_autodev.State.title = ""
         rc, r = self.sw("audio", os.path.join(self.tmp, "b.wav"), "--seconds", "1")
         self.assertEqual(rc, swkit.EXIT_REFUSED, r)
@@ -190,6 +190,63 @@ class AudioCmdTest(KitBase):
         rc, r = self.sw("audio", os.path.join(self.tmp, "b.wav"), "--seconds", "1")
         self.assertEqual(rc, swkit.EXIT_REFUSED, r)
         self.assertIn("video capture off", r["error"])
+
+    def test_no_begin_refused_before_begin(self):
+        mock_autodev.State.kit, mock_autodev.State.title = "0.8.1", "0100000000010000"
+        rc, r = self.sw("audio", os.path.join(self.tmp, "c.wav"), "--seconds", "1", "--no-begin")
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+        self.assertIn("begin=skip", r["error"])
+
+    def test_refused_on_080(self):   # 0.8.0 never called grcdBegin: its reader blocks
+        mock_autodev.State.kit, mock_autodev.State.title = "0.8.0", "0100000000010000"
+        rc, r = self.sw("audio", os.path.join(self.tmp, "d.wav"), "--seconds", "1")
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+
+
+class ExtLeaseTest(KitBase):
+    """0.8.1: reboot-class actions refuse while another tool's lease file names another holder."""
+    def lease(self, owner, minutes=30, name="ext.lock", **kw):
+        p = os.path.join(self.tmp, name)
+        exp = (swkit.datetime.now(swkit.timezone.utc) + swkit.timedelta(minutes=minutes)).isoformat()
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"owner": owner, "expires": exp, "tag": "runner", **kw}, f)
+        return p
+
+    def test_reboot_refused(self):
+        p = self.lease("runner-a")
+        rc, r = self.sw("--lease-file", p, "reboot", "--dry")
+        self.assertEqual(rc, swkit.EXIT_BUSY, r)
+        self.assertIn("runner-a", r["error"])
+        rc, r = self.sw("reboot", "--dry", env={"SWKIT_LEASE_FILE": p})
+        self.assertEqual(rc, swkit.EXIT_BUSY, r)
+
+    def test_install_reboot_refused_before_upload(self):
+        p = self.lease("runner-a")
+        nsp = os.path.join(self.tmp, "x.nsp")
+        with open(nsp, "wb") as f:
+            f.write(b"PFS0" + bytes(0x1000))
+        rc, r = self.sw("--lease-file", p, "install-sysmodule", nsp, "--reboot")
+        self.assertEqual(rc, swkit.EXIT_BUSY, r)
+        rc, r = self.sw("--lease-file", p, "install-sysmodule", nsp)   # no reboot: not reboot-class
+        self.assertNotEqual(rc, swkit.EXIT_BUSY, r)
+
+    def test_allowed_cases(self):
+        self.assertEqual(self.sw("--lease-file", self.lease("tester", name="own.lock"), "reboot", "--dry")[0], 0)   # own lease
+        self.assertEqual(self.sw("--lease-file", self.lease("runner-a", -5, name="old.lock"), "reboot", "--dry")[0], 0)   # expired
+        self.assertEqual(self.sw("--lease-file", os.path.join(self.tmp, "none.lock"), "reboot", "--dry")[0], 0)   # absent
+        p = self.lease("runner-a", name="f.lock")
+        rc, r = self.sw("--lease-file", p, "--force-lease", "operator asked", "reboot", "--dry")
+        self.assertEqual((rc, r["forced_lease"]["reason"]), (0, "operator asked"), r)
+
+    def test_dotnet_and_bad_files(self):
+        p = os.path.join(self.tmp, "net.lock")
+        exp = (swkit.datetime.now() + swkit.timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S.1234567")   # naive local, 7 digits
+        with open(p, "w", encoding="utf-8-sig") as f:
+            json.dump({"owner": "runner-b", "expires": exp}, f)
+        self.assertEqual(self.sw("--lease-file", p, "reboot", "--dry")[0], swkit.EXIT_BUSY)
+        with open(p, "w") as f:
+            f.write("{garbage")
+        self.assertEqual(self.sw("--lease-file", p, "reboot", "--dry")[0], swkit.EXIT_BUSY)   # unreadable = held
 
     def test_wav_header(self):
         h = swkit.wav_header(192000)

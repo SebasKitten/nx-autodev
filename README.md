@@ -120,7 +120,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.8.0`: `exefs.nsp` SHA-256 `318C700130B3DF9E4FC08FDC4ED9E615C7BA702A54DCCE536B6EA3666736FE0D` (not yet device-tested; 0.7.0 was `A29B76BDBB0F722BF296F7F2B2F97803AEFC74881CF3369696D66E9E52170746`) (idle: ~0.5 thread wakes/s with an application running). swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
+Build `0.8.1`: `exefs.nsp` SHA-256 `149E5B9D5C3E07572C27391095700076B402973FF0878E2CDA64C91A390BF553` (not yet device-tested; 0.7.0 was `A29B76BDBB0F722BF296F7F2B2F97803AEFC74881CF3369696D66E9E52170746`) (idle: ~0.5 thread wakes/s with an application running). swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy the release zip's `atmosphere/` (or this repo's `sd/` contents) to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -279,7 +279,7 @@ screenGrid [W H]           -> "GRID W H\n" + W*H*3 RGB bytes (default 160x90)
 pixelAt x y [x y ...]      -> "RRGGBB ..."                          screenHash -> "HASH <16 hex>"
 screenClass                -> "CLASS black|start|home|dialog|picker|lock3|other tile=<n|-1>"
 launchTile N [R|none]      -> "OK pid=.. title=.. ms=.. override=0|1 picker=n" | "ERR ...; no input sent"
-audioStream <s> [core=] [prio=] [force] -> "AUDIO rate=48000 ch=2 bits=16 seconds= core= begun=new|boot", then (u32 LE len + PCM s16)*, 0, "AUDIO END bytes= pkts= frames= drops= ts0= ts1= rc= stuck=", connection closes (0.8.0+)
+audioStream <s> [core=] [prio=] [force] [begin=skip] -> "AUDIO rate=48000 ch=2 bits=16 seconds= core= begun=new|boot", then (u32 LE len + PCM s16)*, 0, "AUDIO END bytes= pkts= frames= drops= ts0= ts1= rc= stuck=", connection closes (0.8.0+)
 focus                      -> "FOCUS state=app|home|applet|asleep|none|unknown app=<tid> front=<program id>"  (0.7.0+; pdm focus events +
                               library-applet processes; app = no system screen over the title)
 appTiles                   -> "TILES n=<k> <tid> ..."  (HOME tile order, most recent first; 0.6.8+)

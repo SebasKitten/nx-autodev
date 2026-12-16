@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -608,6 +608,65 @@ def check_lease(cfg, args):
     cur = read_lease(cfg)
     if cur and cur["active"] and cur["owner"] != owner() and not getattr(args, "ignore_lease", False):
         raise SwkitError(f"console leased by {cur['owner']} (tag {cur.get('tag')}); not sending input", EXIT_BUSY, lease=cur)
+
+
+def ext_lease_files(cfg, args) -> list:
+    """0.8.1: lease files of OTHER tools (a test runner's queue lock) that reboot-class actions must respect. Sources:
+    --lease-file (repeatable), $SWKIT_LEASE_FILE (os.pathsep-separated), consoles.json "lease_file" (str or list).
+    "{console}" in a path is replaced by the console name."""
+    out = list(getattr(args, "lease_file", None) or [])
+    out += [p for p in os.environ.get("SWKIT_LEASE_FILE", "").split(os.pathsep) if p.strip()]
+    lf = cfg.get("lease_file")
+    out += [lf] if isinstance(lf, str) else list(lf or [])
+    return [p.replace("{console}", cfg.get("name", "")) for p in out]
+
+
+def _ext_lease(path: str):
+    """Read a JSON lease {"owner": ..., "expires": ...}. Returns None when the file is absent or expired; an unreadable
+    file or expiry counts as active (refuse rather than reboot under someone)."""
+    p = Path(path)
+    if not p.exists():
+        return None
+    try:
+        d = json.loads(p.read_text(encoding="utf-8-sig"))
+        if not isinstance(d, dict):
+            raise ValueError("not an object")
+    except (OSError, ValueError) as e:
+        return {"owner": "?", "file": str(p), "note": f"unreadable lease file ({e})"}
+    d["file"] = str(p)
+    exp = d.get("expires")
+    if exp:
+        try:
+            s = str(exp).strip()
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            s = re.sub(r"(\.\d{6})\d+", r"\1", s)   # .NET writes 7 fractional digits
+            t = datetime.fromisoformat(s)
+            if t.tzinfo is None:
+                t = t.astimezone()   # naive = local time
+            if t <= datetime.now(timezone.utc):
+                return None
+        except ValueError:
+            d["note"] = f"unparsable expires {exp!r}"
+    return d
+
+
+def check_ext_leases(cfg, args, action="reboot"):
+    """0.8.1: refuse a reboot-class action while another tool's lease file names a different holder.
+    --force-lease REASON overrides (reason required, echoed in the result)."""
+    me = owner()
+    for path in ext_lease_files(cfg, args):
+        d = _ext_lease(path)
+        if not d or d.get("owner") == me:
+            continue
+        why = (getattr(args, "force_lease", None) or "").strip()
+        if why:
+            log(f"--force-lease ({why}): {action} despite lease {d.get('owner')} in {d['file']}")
+            return {"forced_lease": {"owner": d.get("owner"), "file": d["file"], "reason": why}}
+        raise SwkitError(f"{action} refused: {d['file']} is held by {d.get('owner')} (tag {d.get('tag')}, until "
+                         f"{d.get('expires')}){'; ' + d['note'] if d.get('note') else ''}. Wait for the holder, or pass "
+                         f"--force-lease \"<reason>\" if you must", EXIT_BUSY, lease=d)
+    return {}
 
 
 def alert_path(cfg) -> Path:
@@ -1685,6 +1744,7 @@ def cmd_reboot(cfg, args):
     lst = args.list if args.list is not None else cfg.get("reboot_list", 0)
     kip = args.kipmatch or cfg.get("kipmatch", "")
     hw = args.hw or cfg.get("hw", "")
+    forced = check_ext_leases(cfg, args, "reboot")
     prev = take_lease(cfg, "reboot", 20, getattr(args, "ignore_lease", False))
     try:
         with Conn(cfg["host"], cfg["port"], need=(0, 3)) as c:   # any nx-autodev build (e.g. right after install-sysmodule)
@@ -1693,7 +1753,7 @@ def cmd_reboot(cfg, args):
             raise SwkitError(f"title {tid} is running; close it first or pass --allow-title", EXIT_REFUSED)
         code, lines = reboot_cmd(cfg, entry, lst, args.dry, args.no_unlock, kip, hw, args.payload,
                                  nandany=args.nand_any, chainok=args.chain_ok or bool(cfg.get("chainok")))
-        out = {"ok": code == 0, "code": code, "lines": lines, "entry": entry, "list": lst}
+        out = {"ok": code == 0, "code": code, "lines": lines, "entry": entry, "list": lst, **forced}
         if code != 0 or args.dry or args.no_home:
             if code != 0:
                 raise SwkitError(f"reboot failed (code {code})", code, **{k: v for k, v in out.items() if k not in ("ok", "code")})
@@ -2028,6 +2088,7 @@ def cmd_run(cfg, args):
             if isinstance(n, int) and n >= args.reboot_after:
                 log(f"{n} launches since boot >= {args.reboot_after}: rebooting first")
                 rargs = build_parser().parse_args(["--host", cfg["host"], "reboot"])
+                rargs.lease_file, rargs.force_lease = getattr(args, "lease_file", None), getattr(args, "force_lease", None)
                 rebooted = cmd_reboot(cfg, rargs)
                 rebooted = {"launches": n, "home": rebooted.get("home"), "entry": rebooted.get("entry")}
         with Conn(cfg["host"], cfg["port"], timeout=20) as c:
@@ -2240,6 +2301,8 @@ def cmd_install(cfg, args):
     if data[:4] != b"PFS0" or len(data) < 0x1000:   # a wrong file here = no sysmodule (and no remote access) after the reboot
         raise SwkitError("not an ExeFS PFS0 image (expected the built .nsp / exefs.nsp)", EXIT_USAGE)
     remote = f"atmosphere/contents/{KIT_TID}/exefs.nsp"
+    if args.reboot:
+        check_ext_leases(cfg, args, "install-sysmodule --reboot")   # refuse before uploading, not halfway
     prev = take_lease(cfg, "install", 20, getattr(args, "ignore_lease", False))
     try:
         with Conn(cfg["host"], cfg["port"], timeout=30, need=(0, 3)) as c:   # any nx-autodev build can update itself
@@ -2794,13 +2857,14 @@ def wav_header(nbytes: int) -> bytes:
             struct.pack("<IHHIIHH", 16, 1, 2, 48000, AUDIO_BPS, 4, 16) + b"data" + struct.pack("<I", nbytes))
 
 
-def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start=None) -> dict:
+def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start=None, no_begin=False) -> dict:
     """Record the running title's final audio mix (grc:d game-recording feed) into a WAV. on_start(t) gets the PC
     monotonic time the stream header arrived (~ the first sample, for muxing). Needs nx-autodev 0.8.0 and a title whose
     NACP allows video capture."""
     out = Path(out)
-    with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 0)) as c:
-        c.send(f"audioStream {int(seconds)} core={int(core)} prio={int(prio)}" + (" force" if force else ""))
+    with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 1)) as c:   # 0.8.0 never called grcdBegin (reader blocks)
+        c.send(f"audioStream {int(seconds)} core={int(core)} prio={int(prio)}" + (" force" if force else "")
+               + (" begin=skip" if no_begin else ""))
         ln = c.line(timeout=12)   # setup: NACP check + up to 2 x 3 s waiting for grc:d
         if ln.startswith("ERR"):
             raise SwkitError(f"audio: {ln[4:]}", EXIT_REFUSED)
@@ -2851,7 +2915,8 @@ def mux_audio(video: Path, wav: Path, offset: float, ffmpeg) -> dict:
 def cmd_audio(cfg, args):
     """0.8.0: record what the console plays (the running title's final mix) into a WAV, PCM s16 stereo 48 kHz.
     Read-only for the console's UI; the first use after a boot starts grc:d's game-recording feed (until the reboot)."""
-    return audio_stream(cfg, args.seconds, Path(args.output), core=args.core, prio=args.prio, force=args.force)
+    return audio_stream(cfg, args.seconds, Path(args.output), core=args.core, prio=args.prio, force=args.force,
+                        no_begin=args.no_begin)
 
 
 # ---------------------------------------------------------------- 0.5.0: wake, doctor
@@ -3465,6 +3530,10 @@ def build_parser():
     ap.add_argument("--token", help="auth token if the console has config/nx-autodev/token ($SWITCH_TOKEN, consoles.json \"token\")")
     ap.add_argument("--ignore-lease", action="store_true", help="act even if another owner holds the lease (ask first!)")
     ap.add_argument("--ignore-alert", action="store_true", help="act even if an ALERT file exists")
+    ap.add_argument("--lease-file", action="append", metavar="PATH",
+                    help="0.8.1: another tool's JSON lease ({\"owner\",\"expires\"}); reboot-class actions refuse while it names "
+                         "another holder. Repeatable; also $SWKIT_LEASE_FILE and consoles.json lease_file; {console} = console name")
+    ap.add_argument("--force-lease", metavar="REASON", help="reboot despite such a lease (a reason is required and reported)")
     ap.add_argument("--version", action="version", version=VERSION)
     sp = ap.add_subparsers(dest="cmd", required=True)
     sp.add_parser("info", help="version, build features, running title, sysinfo, lease/alert state")
@@ -3635,6 +3704,7 @@ def build_parser():
     p.add_argument("--core", type=int, default=2, choices=range(4), help="console core of the reader thread (default 2, off core 3)")
     p.add_argument("--prio", type=int, default=63, help="reader thread priority 44-63 (63 = lowest, default)")
     p.add_argument("--force", action="store_true", help="try even when the title's NACP cannot be read (grc:d hangs if capture is off)")
+    p.add_argument("--no-begin", action="store_true", help="never call grcdBegin (refuses unless one is recorded for this boot)")
     p = sp.add_parser("doctor", help="check everything that breaks unattended use (console settings, reboot setup, firewall)")
     p.add_argument("--no-net", action="store_true", help="skip the console -> PC connection test")
     p.add_argument("--launch-warn", type=int, default=60)

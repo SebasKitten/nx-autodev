@@ -61,10 +61,10 @@ index 8f907d9..957ac5a 100644
  }
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..eba2347
+index 0000000..6908ee8
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,1293 @@
+@@ -0,0 +1,1295 @@
 +// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
 +// before every command (needed by filePut to read the payload).
@@ -716,9 +716,8 @@ index 0000000..eba2347
 +// official sw, libnx grc.h). Nothing runs until audioStream is called; the reader thread exits when the command ends.
 +// Constraints (libnx grc.h, switchbrew GRC_services, SysDVR sysmodule/source/capture.c):
 +//  - grcdTransfer hangs unless the running application allows video capture (NACP VideoCapture 0x3034 != 0): checked first.
-+//  - grcdBegin must run once per boot, from any session: a second Begin asserts grc. Begin is called only when a first
-+//    Transfer fails (grc not streaming, as SysDVR does) AND sdmc:/config/nx-autodev/grcd_begun does not record a Begin
-+//    in this boot (boot = network clock - uptime, +-120 s), so a kit reload never calls it twice: it refuses instead.
++//  - grcdBegin must run once per boot, from any session: a second Begin asserts grc; without it Transfer blocks. 0.8.1:
++//    Begin is called before the first Transfer unless sdmc:/config/nx-autodev/grcd_begun records a Begin in this boot (boot = network clock - uptime, +-120 s), so a kit reload never calls it twice: it refuses instead.
 +#define AX_AU_RING 0x20000   // 128 KB = 0.68 s of audio between the reader and the sender
 +#define AX_AU_PKT 0x1000
 +#define AX_AU_BEGUN "sdmc:/config/nx-autodev/grcd_begun"
@@ -898,13 +897,15 @@ index 0000000..eba2347
 +        return 1;
 +    }
 +    if (!strcmp(c, "audioStream")) {   // 0.8.0, see ax_au_* above
-+        int secs = argc > 1 ? atoi(argv[1]) : 0, core = 2, prio = 0x3F, force = 0;
++        int secs = argc > 1 ? atoi(argv[1]) : 0, core = 2, prio = 0x3F, force = 0, beg = 0;   // beg: 0 auto, 1 skip (never call Begin)
 +        for (int i = 2; i < argc; i++) {
 +            if (!strncmp(argv[i], "core=", 5)) core = atoi(argv[i] + 5);
 +            else if (!strncmp(argv[i], "prio=", 5)) prio = atoi(argv[i] + 5);
 +            else if (!strcmp(argv[i], "force")) force = 1;
++            else if (!strcmp(argv[i], "begin=skip")) beg = 1;
++            else if (!strcmp(argv[i], "begin=auto")) beg = 0;
 +        }
-+        if (secs < 1 || secs > 600 || core < 0 || core > 3 || prio < 44 || prio > 63) { printf("ERR audioStream <seconds 1-600> [core=0-3] [prio=44-63] [force]\n"); return 1; }
++        if (secs < 1 || secs > 600 || core < 0 || core > 3 || prio < 44 || prio > 63) { printf("ERR audioStream <seconds 1-600> [core=0-3] [prio=44-63] [force] [begin=auto|skip]\n"); return 1; }
 +        if (ax_au_tx_busy) { printf("ERR an audio stream is already running\n"); return 1; }
 +        if (ax_au_tx_th_open) { threadWaitForExit(&ax_au_tx); threadClose(&ax_au_tx); ax_au_tx_th_open = 0; }
 +        if (ax_au_busy) { printf("ERR audio reader still inside grc:d from an earlier call (stuck until the title exits)\n"); return 1; }
@@ -920,20 +921,21 @@ index 0000000..eba2347
 +        if (vc == 0) { printf("ERR title %016llx has video capture off (NACP 0x3034=0): grc:d gives no audio\n", (unsigned long long)atid); return 1; }
 +        if (vc < 0 && !force) { printf("ERR could not read the title's NACP (add force to try anyway: grc:d hangs if capture is off)\n"); return 1; }
 +        if (!ax_au_open) { if (R_FAILED(grcdInitialize())) { printf("ERR grc:d unavailable\n"); return 1; } ax_au_open = 1; }
++        // 0.8.1: Begin BEFORE the first Transfer. Measured on the OLED (HOS 22.5, 2026-12-16): without Begin, Transfer does
++        // not fail, it blocks (rc=0 after 3 s, live game audio at -20 dBFS), so the 0.8.0 "Begin when Transfer fails" never ran.
 +        const char* begun = "boot";
++        {
++            s64 ep = ax_au_boot_epoch();
++            if (!ax_au_begun_this_boot(ep)) {
++                if (beg == 1) { printf("ERR begin=skip but no grcdBegin is recorded for this boot (Transfer would block)\n"); return 1; }
++                FILE* f = fopen(AX_AU_BEGUN, "w"); if (f) { fprintf(f, "epoch=%lld\n", (long long)ep); fclose(f); }   // record before calling: a crash in Begin must not allow a retry
++                Result rb = grcdBegin();
++                if (R_FAILED(rb)) { printf("ERR grcdBegin rc=0x%x\n", rb); return 1; }
++                begun = "new";
++            }
++        }
 +        if (ax_au_start(core, prio)) { printf("ERR reader thread (core=%d prio=%d)\n", core, prio); return 1; }
 +        int w = ax_au_wait_first(3000000000ull);
-+        if (w == 0) {   // grc refused the first Transfer: not streaming yet in this boot -> Begin once
-+            Result rc0 = ax_au_rc; ax_au_stop(1000000000ull);
-+            s64 ep = ax_au_boot_epoch();
-+            if (ax_au_begun_this_boot(ep)) { printf("ERR grc:d not streaming (rc=0x%x) but a Begin is recorded for this boot: refusing a second Begin (it asserts grc)\n", rc0); return 1; }
-+            FILE* f = fopen(AX_AU_BEGUN, "w"); if (f) { fprintf(f, "epoch=%lld\n", (long long)ep); fclose(f); }   // record before calling: a crash in Begin must not allow a retry
-+            Result rb = grcdBegin();
-+            if (R_FAILED(rb)) { printf("ERR grcdBegin rc=0x%x (after Transfer rc=0x%x)\n", rb, rc0); return 1; }
-+            begun = "new";
-+            if (ax_au_start(core, prio)) { printf("ERR reader thread (core=%d prio=%d)\n", core, prio); return 1; }
-+            w = ax_au_wait_first(3000000000ull);
-+        }
 +        if (w <= 0) {
 +            int ok = w == 0 ? ax_au_stop(1000000000ull) : ax_au_stop(100000000ull);
 +            printf("ERR no audio from grc:d within 3 s (rc=0x%x stuck=%d)\n", ax_au_rc, !ok);
@@ -1554,7 +1556,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..5e942cd 100644
+index 92e6283..e793633 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -1581,7 +1583,7 @@ index 92e6283..5e942cd 100644
 +#define HEAP_SIZE 0x00200000
 +#define THREAD_SIZE 0x8000   /* nx-autodev: was 0x1A000 x4 (425 KB of the 2 MiB heap) for the freeze / touch / key / click threads; the key / click threads are now created on first use, the freeze thread only with allow_memory */
  #define VERSION_S "2.5"
-+#define AX_KIT_VERSION "0.8.0"   // reported by rebootCaps (kit=)
++#define AX_KIT_VERSION "0.8.1"   // reported by rebootCaps (kit=)
 +static char* g_cap_buf; static const u64 CAP_SIZE = 0x7D000;   // nx-autodev: the debug capture needs the stock 0x7D000 buffer (smaller sizes are refused with rc 0x668ce); reserved ONCE at start, before the heap fragments, never freed
  
  typedef enum {
