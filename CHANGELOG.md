@@ -6,8 +6,9 @@
 - swkit: a busy refusal is retried with backoff for `SWKIT_BUSY_WAIT` s (default 20), then exits 3.
 - swkit: `info --expect-kit VER` (per-arm version check: one `kit= expect=` line, exit 5 on a mismatch).
 - README: audio capture gate steps.
+- swkit `audio` / `clip --audio`: level summary (`peak_dbfs`, `nonzero_pct`, `first_sound_s`, `zero_s`). An all-zero capture is `ok: false` "digital silence": grc:d returned silence with rc 0 / drops 0 while the title played sound (OLED 2026-12-16, cause open).
 
-## 0.8.4 (2026-12-16, audio gate VALID on the OLED)
+## 0.8.4 (2026-12-16, streams work on the OLED; some captures were all-zero PCM)
 - Fix: only the first audio stream per boot worked. After detaching a stream the main loop closed fd 1 (stdout); the next `accept()` returned fd 1, and that stream's detach then closed its own socket ("connection closed by console" on `clip --audio` / a second `audio`). stdout is now parked on the listener instead. swkit `audio` needs kit 0.8.4.
 
 ## 0.8.3 (2026-12-16, OLED: grcprobe video 151 / audio 236 pkts, audio 10 s VALID at peak -18 dBFS; 2nd stream per boot fails, see 0.8.4)

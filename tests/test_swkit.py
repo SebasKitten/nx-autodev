@@ -154,6 +154,26 @@ class FocusCmdTest(KitBase):
 
 
 class AudioCmdTest(KitBase):
+    def test_audio_silence(self):
+        """0.8.5: an all-zero capture is ok=false (digital silence); a sine reports its level."""
+        swkit._KIT.clear()
+        old = (mock_autodev.State.kit, mock_autodev.State.title)
+        mock_autodev.State.kit, mock_autodev.State.title = "0.8.5", "05BE40D400010000"
+        try:
+            rc, r = self.sw("audio", os.path.join(self.tmp, "s.wav"), "--seconds", "2")
+            self.assertEqual(rc, 0, r)
+            self.assertEqual(r["first_sound_s"], 0.0)
+            self.assertAlmostEqual(r["peak_dbfs"], -12.3, delta=0.5)
+            mock_autodev.State.audio_silent = True
+            rc, r = self.sw("audio", os.path.join(self.tmp, "z.wav"), "--seconds", "2")
+            self.assertNotEqual(rc, 0, r)
+            self.assertIn("digital silence", r["error"])
+            self.assertEqual(r["zero_s"], 2)
+        finally:
+            mock_autodev.State.audio_silent = False
+            mock_autodev.State.kit, mock_autodev.State.title = old
+            swkit._KIT.clear()
+
     def test_expect_kit(self):
         """0.8.5: info --expect-kit is the per-arm version check."""
         swkit._KIT.clear()

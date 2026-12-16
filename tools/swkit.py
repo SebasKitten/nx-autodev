@@ -2906,6 +2906,8 @@ def cmd_clip(cfg, args):
             res["audio_error"] = str(au["err"])
         elif au["res"]:
             res["audio"] = au["res"]
+            if au["res"].get("ok") is False:   # 0.8.5: digital silence: the clip is fine, its audio track is not
+                res["audio_error"] = au["res"].get("error")
     return res
 
 
@@ -2917,6 +2919,41 @@ AUDIO_BPS = 48000 * 4   # PCM s16 stereo 48 kHz
 def wav_header(nbytes: int) -> bytes:
     return (b"RIFF" + struct.pack("<I", 36 + nbytes) + b"WAVEfmt " +
             struct.pack("<IHHIIHH", 16, 1, 2, 48000, AUDIO_BPS, 4, 16) + b"data" + struct.pack("<I", nbytes))
+
+
+class AudioLevels:
+    """0.8.5: level summary of s16 stereo 48 kHz PCM as it streams: peak dBFS, share of non-zero samples, first
+    non-zero second, and seconds that are exactly zero (digital silence)."""
+
+    def __init__(self):
+        import array
+        self._arr, self.n, self.nz, self.peak, self.first, self._sec_nz, self.zero_s, self._tail = array.array, 0, 0, 0, None, 0, 0, b""
+
+    def feed(self, b):
+        b = self._tail + bytes(b)
+        k = len(b) & ~1
+        self._tail = b[k:]
+        a = self._arr("h", b[:k])
+        for x in a:   # per sample: fine at 192 kB/s
+            if x:
+                self.nz += 1
+                self._sec_nz += 1
+                ax = -x if x < 0 else x
+                if ax > self.peak:
+                    self.peak = ax
+                if self.first is None:
+                    self.first = self.n / 96000
+            self.n += 1
+            if self.n % 96000 == 0:
+                if not self._sec_nz:
+                    self.zero_s += 1
+                self._sec_nz = 0
+
+    def result(self):
+        import math
+        return {"peak_dbfs": round(20 * math.log10(self.peak / 32768), 1) if self.peak else None,
+                "nonzero_pct": round(100 * self.nz / self.n, 1) if self.n else 0.0,
+                "first_sound_s": round(self.first, 2) if self.first is not None else None, "zero_s": self.zero_s}
 
 
 def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start=None, no_begin=False) -> dict:
@@ -2937,6 +2974,7 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start
         if on_start:
             on_start(t_start)
         total = 0
+        lv = AudioLevels()
         with open(out, "wb") as f:
             f.write(wav_header(0))
             while True:
@@ -2945,14 +2983,19 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start
                     break
                 if n > 0x20000:
                     raise SwkitError(f"audio: bad chunk length {n}")
-                c.stream(n, f.write, idle=15)
+                c.stream(n, lambda b: (f.write(b), lv.feed(b)), idle=15)
                 total += n
             f.seek(0)
             f.write(wav_header(total))
         end = parse_kv(c.line(timeout=5))
     res = {"ok": True, "audio": str(out.resolve()), "bytes": total, "s": round(total / AUDIO_BPS, 3),
            "begun": hdr.get("begun"), "core": hdr.get("core"), "pkts": end.get("pkts"), "drops": end.get("drops", 0),
-           "stuck": end.get("stuck", 0)}
+           "stuck": end.get("stuck", 0), **lv.result()}
+    if total and res["first_sound_s"] is None:
+        # 0.8.5: grc:d can deliver all-zero PCM with rc 0 / drops 0 while the title plays sound (OLED 2026-12-16,
+        # cause open). Never report that as a good recording.
+        res.update(ok=False, error="digital silence: grc:d delivered only zero samples (title muted, or the recording "
+                                   "feed is not carrying the title's audio)")
     short = seconds - total / AUDIO_BPS
     if res["drops"] or short > 0.1:
         res["warning"] = (f"{res['drops']} packets dropped" if res["drops"] else "") + \

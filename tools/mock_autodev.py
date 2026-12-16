@@ -58,6 +58,7 @@ class State:
     def vc(cls):
         return cls.video_capture if cls.kit >= "0.8.3" else cls.screenshot
     audio_begun = False   # 0.8.0: grc:d Begin done this boot
+    audio_silent = False  # 0.8.5: deliver all-zero PCM (grc:d digital silence seen on the OLED)
     busy_left = 0         # 0.8.5: refuse this many connects with "ERR busy" (kit over its client cap)
 
 
@@ -241,6 +242,8 @@ class Handler(socketserver.StreamRequestHandler):
                                      (int(8000 * math.sin(2 * math.pi * 1000 * i / 48000)) for i in range(48)))
                     total, pkts = secs * 192000, 0
                     chunk = frame * (0x1000 // len(frame)) + frame[:0x1000 % len(frame)]
+                    if State.audio_silent:
+                        chunk = bytes(len(chunk))
                     sent = 0
                     while sent < total:
                         k = min(len(chunk), total - sent)

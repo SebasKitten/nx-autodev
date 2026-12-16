@@ -55,7 +55,7 @@ Several consoles on the same network can be driven at once (e.g. a retail Erista
    python tools/swkit.py --host 192.168.1.50 setup --save myswitch
    python tools/swkit.py --console myswitch doctor
    ```
-   Use your Switch's IP address (System Settings â†’ Internet). `doctor` lists anything that still needs fixing.
+   Use your Switch's IP address (System Settings → Internet). `doctor` lists anything that still needs fixing.
 4. From then on, every command uses that name. For example:
    ```
    python tools/swkit.py --console myswitch shot frame.jpg      save a screenshot
@@ -67,28 +67,28 @@ Several consoles on the same network can be driven at once (e.g. a retail Erista
 
 | | stock sys-botbase 2.5 | nx-autodev |
 |---|:---:|:---:|
-| Buttons, sticks, touch | âœ“ | âœ“ |
-| Screenshot | âœ“ (hex JPEG, ~150 ms) | âœ“ (binary JPEG, ~45 ms over Wi-Fi) |
+| Buttons, sticks, touch | ✓ | ✓ |
+| Screenshot | ✓ (hex JPEG, ~150 ms) | ✓ (binary JPEG, ~45 ms over Wi-Fi) |
 | Command round trip | ~100 ms | ~2.5 ms |
-| Stable on HOS 22.x next to other sysmodules | âœ— (crashed `am` at boot) | âœ“ (2 MiB heap) |
-| Knows what is on screen (HOME + selected tile, hbmenu, dialogs, crash dialog, lock screens, profile picker; both themes) | âœ— | âœ“ |
-| Screen recordings (MP4) | âœ— | âœ“ ~30 fps, ~2 % frame-time cost (~1 % at 10 fps), optional telemetry track |
-| Last seconds of screen saved when your app crashes (opt-in) | âœ— | âœ“ ~0.6 % frame-time cost at 5 fps, only when enabled |
-| Visual diff against a reference screenshot | âœ— | âœ“ |
-| SD files: list / download / upload / sync / delete, any size, uploads SHA-256 verified by the console | âœ— | âœ“ (1.3 GB: up 14 MB/s, down 23 MB/s) |
-| Follow an app's log file on the SD card | âœ— | âœ“ `tail -f` |
-| Start your NRO and capture its output | âœ— | âœ“ (HOME â†’ hbmenu â†’ nxlink, verified on the console) |
-| Crash reports fetched + symbolized (function, file:line) | âœ— | âœ“ |
-| Remote reboot back to HOME, with NAND / payload / kip guards | âœ— | âœ“ (~35 s, wakes the console and passes Screen Lock by itself) |
-| Kernel resource monitor (system sessions / events / threads) | âœ— | âœ“ |
-| Telemetry: clocks, temperatures, battery voltage (current opt-in) | âœ— | âœ“ (no measurable overhead) |
-| HOME-button LED shows activity (transfer / commands / game running), `led attention` when you must act | âœ— | âœ“ |
-| Launch an installed title by id (`launch --title`) | âœ— | âœ“ |
-| Settings check (`doctor`) and Auto-Sleep switch | âœ— | âœ“ |
-| Several consoles at once, per-session leases | âœ— | âœ“ |
-| Agent tools (MCP server) | âœ— | âœ“ |
-| Access token, write-protected system folders, memory poke off by default | âœ— | âœ“ |
-| Watchdog + deadlines: a stuck or deliberately slow client can't hold the service | âœ— | âœ“ |
+| Stable on HOS 22.x next to other sysmodules | ✗ (crashed `am` at boot) | ✓ (2 MiB heap) |
+| Knows what is on screen (HOME + selected tile, hbmenu, dialogs, crash dialog, lock screens, profile picker; both themes) | ✗ | ✓ |
+| Screen recordings (MP4) | ✗ | ✓ ~30 fps, ~2 % frame-time cost (~1 % at 10 fps), optional telemetry track |
+| Last seconds of screen saved when your app crashes (opt-in) | ✗ | ✓ ~0.6 % frame-time cost at 5 fps, only when enabled |
+| Visual diff against a reference screenshot | ✗ | ✓ |
+| SD files: list / download / upload / sync / delete, any size, uploads SHA-256 verified by the console | ✗ | ✓ (1.3 GB: up 14 MB/s, down 23 MB/s) |
+| Follow an app's log file on the SD card | ✗ | ✓ `tail -f` |
+| Start your NRO and capture its output | ✗ | ✓ (HOME → hbmenu → nxlink, verified on the console) |
+| Crash reports fetched + symbolized (function, file:line) | ✗ | ✓ |
+| Remote reboot back to HOME, with NAND / payload / kip guards | ✗ | ✓ (~35 s, wakes the console and passes Screen Lock by itself) |
+| Kernel resource monitor (system sessions / events / threads) | ✗ | ✓ |
+| Telemetry: clocks, temperatures, battery voltage (current opt-in) | ✗ | ✓ (no measurable overhead) |
+| HOME-button LED shows activity (transfer / commands / game running), `led attention` when you must act | ✗ | ✓ |
+| Launch an installed title by id (`launch --title`) | ✗ | ✓ |
+| Settings check (`doctor`) and Auto-Sleep switch | ✗ | ✓ |
+| Several consoles at once, per-session leases | ✗ | ✓ |
+| Agent tools (MCP server) | ✗ | ✓ |
+| Access token, write-protected system folders, memory poke off by default | ✗ | ✓ |
+| Watchdog + deadlines: a stuck or deliberately slow client can't hold the service | ✗ | ✓ |
 
 Using an AI agent? Point it at [AGENTS.md](AGENTS.md) (also in the release zip): setup, safety rules, the dev loop and recovery in one file.
 
@@ -101,7 +101,7 @@ Using an AI agent? Point it at [AGENTS.md](AGENTS.md) (also in the release zip):
 Everything below is written for developers and AI agents that set up and drive consoles. Agents: read [AGENTS.md](AGENTS.md) first.
 
 ### Requirements
-- Switch with AtmosphÃ¨re (Erista or Mariko, sysMMC or emuMMC). hekate is needed for remote reboot.
+- Switch with Atmosphère (Erista or Mariko, sysMMC or emuMMC). hekate is needed for remote reboot.
 - Erista without a modchip: `atmosphere/reboot_payload.bin` (hekate) present and `power_menu_reboot_function` left at its default `payload`, so a reboot comes back into CFW without RCM. `swkit setup` checks this.
 - Console and PC on the same LAN. Python 3.8+ (standard library only), Windows / Linux / macOS. devkitPro `nxlink` only for `swkit run`.
 
@@ -120,7 +120,7 @@ Everything below is written for developers and AI agents that set up and drive c
 | `consoles.example.json` | Template for `consoles.json` (git-ignored) |
 | `tests/` | `python -m unittest discover -s tests` |
 
-Build `0.8.5`: `exefs.nsp` SHA-256 `90D0CD50F3AF4F7CD555C48A2B09110AEAA693271C5DFB45FD4E8D65B89A8837` (not yet device-tested; 0.8.4 was `1BE4E29E35D2E31A148C4DB39CE417D7734C30BF1381722FA857DACFC525FEBB`, audio gate VALID on the OLED 2026-12-16; 0.8.1 was `149E5B9D5C3E07572C27391095700076B402973FF0878E2CDA64C91A390BF553`; 0.7.0 was `A29B76BDBB0F722BF296F7F2B2F97803AEFC74881CF3369696D66E9E52170746`) (idle: ~0.5 thread wakes/s with an application running). swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, AtmosphÃ¨re 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, AtmosphÃ¨re 1.12.1).
+Build `0.8.5`: `exefs.nsp` SHA-256 `90D0CD50F3AF4F7CD555C48A2B09110AEAA693271C5DFB45FD4E8D65B89A8837` (not yet device-tested; 0.8.4 was `1BE4E29E35D2E31A148C4DB39CE417D7734C30BF1381722FA857DACFC525FEBB`, streams work on the OLED but some captures were digital silence; 0.8.1 was `149E5B9D5C3E07572C27391095700076B402973FF0878E2CDA64C91A390BF553`; 0.7.0 was `A29B76BDBB0F722BF296F7F2B2F97803AEFC74881CF3369696D66E9E52170746`) (idle: ~0.5 thread wakes/s with an application running). swkit requires the sysmodule at 0.6.3 or newer; stock sys-botbase and other forks are not supported (`info` / `doctor` say so, `install-sysmodule` and `reboot` still work on 0.3+ to update). Tested on Erista (HOS 22.5.0, Atmosphère 1.12.2, Basic White and Basic Black themes) and Mariko (OLED, HOS 22.5.0, Atmosphère 1.12.1).
 
 ### First-time setup (agents: do this once per console)
 1. Copy the release zip's `atmosphere/` (or this repo's `sd/` contents) to the SD root (replaces an existing sys-botbase), reboot. `swkit --host IP info` must show `"kit": true`.
@@ -155,7 +155,7 @@ swkit setup [--entry N --list L] [--kipmatch S] [--chain-ok] [--save NAME]   fir
 swkit info | sysinfo                         state, build features, firmware, battery, temperature, heap
 swkit sysinfo --wake-rate SECS               sysmodule thread wakes/s over SECS (0.6.6+)
 swkit do STEPS.txt [--var K=V] [--out DIR] [--dry] [--trace]   step file: swkit commands + set/sleep/retry/try/expect/
-                                             save/keep/on-fail; one short JSON result (AGENTS.md Â§8, recipes/)
+                                             save/keep/on-fail; one short JSON result (AGENTS.md §8, recipes/)
 swkit doctor [--no-net] [--launch-warn N]    one report: reachability, sysmodule, settings (auto-sleep, Screen Lock, theme),
                                              SD space, launches since boot, reboot plan, lease, nxlink, console -> PC stdio path
 swkit screen [--settle S]                    home(+tile) | hbmenu | dialog | error | start | lock3 | picker | dark | other
@@ -178,13 +178,13 @@ swkit launch [--tile N] [--no-override]      start the HOME tile from the consol
 swkit run app.nro [args] --shot-every 10     launch -> hbmenu -> NetLoader -> nxlink; stdio log + screenshots in a run folder
           [--stdio mux|direct|none]          mux (default) = shared PC-wide listener, parallel consoles OK
           [--perf-every S]                   telemetry into perf.csv (+ min/avg/max in the result)
-          [--elf F] [--no-crash]             after the run: new AtmosphÃ¨re crash report -> fetched, symbolized
+          [--elf F] [--no-crash]             after the run: new Atmosphère crash report -> fetched, symbolized
                                              (.elf next to the .nro by default), crash dialog closed, exit 1
           [--reboot-after N]                 reboot first when the console has N+ application launches since boot
           [--clip-on-crash | --clip-always]  opt-in: last --clip-seconds (10) at --clip-fps (5) kept in memory,
                                              crash_clip.mp4 saved when the app crashes (clip.mp4 after every run)
 swkit perf [--every S] [--duration S] [--out F.csv]   clocks, SoC / PCB temperature, battery voltage (current only with allow_fuelgauge)
-swkit symbolize REPORT --elf F [--module M]  an AtmosphÃ¨re crash report -> function + file:line per frame (addr2line)
+swkit symbolize REPORT --elf F [--module M]  an Atmosphère crash report -> function + file:line per frame (addr2line)
 swkit macro play FILE [--speed X] [--dry] | macro record FILE [--duration S] [--hz N]
 swkit mux [status|start [--idle-exit S]|stop]   the PC-wide stdio listener (no console needed)
 swkit mux register --log F [--ttl S] | refresh [--ttl S] | unregister   route a console's stdio for your own launcher
@@ -217,28 +217,28 @@ swkit --console oled mux unregister                                 # when the b
 ```
 Without swkit, write two files into `<SWITCH_KIT_STATE>/nxmux/`: `<console_ip>.target` (the log path) and `<console_ip>.lease` (expiry as Unix seconds); delete both to unregister. The listener appends the console's stream to the target and writes `<console_ip>.closed` when it ends. An auto-started listener stays up while a stream is open or a lease is live, and exits 60 s after that; a crashed launcher holds it at most until its lease runs out (a `.target` without `.lease` counts for 15 min). Why it stopped is written to `mux.log`. `register` refuses when a listener for another state folder already owns the port, instead of starting a second one. Protocol details: `tools/nxmux.py`.
 
-**Crash reports.** `run` lists `atmosphere/crash_reports/` before the launch and checks it after the app ends. A new report is downloaded into the run folder and symbolized: PC exactly, LR / stack return addresses at offset âˆ’4 (the call site), frames of other modules skipped. `addr2line` comes from `$ADDR2LINE`, PATH, `$DEVKITPRO/devkitA64/bin` or next to nxlink. Result: `crash.backtrace` like `"PC: crash_now (source/main.c:35) +0x22c"`. The error dialog ("The software was closed because an error occurred.", screen class `error`) is closed with A, so the next run can start.
+**Crash reports.** `run` lists `atmosphere/crash_reports/` before the launch and checks it after the app ends. A new report is downloaded into the run folder and symbolized: PC exactly, LR / stack return addresses at offset −4 (the call site), frames of other modules skipped. `addr2line` comes from `$ADDR2LINE`, PATH, `$DEVKITPRO/devkitA64/bin` or next to nxlink. Result: `crash.backtrace` like `"PC: crash_now (source/main.c:35) +0x22c"`. The error dialog ("The software was closed because an error occurred.", screen class `error`) is closed with A, so the next run can start.
 
 **Telemetry (`perf`, `run --perf-every`).** Each sample is one `perfStat` query: CPU / GPU / EMC clocks (clkrst), SoC and PCB temperature (ts), battery %, charger and voltage (psm); battery current from the MAX17050 fuel gauge over raw i2c only when `config/nx-autodev/allow_fuelgauge` exists (0.6.8: raw reads share the bus with ptm / psm), performance mode, running title. No screen capture, no debugger, no memory reads. Off unless asked for. Overhead, measured on the OLED with `tools/nxbench` (3 threads on cores 0-2, ALU + 8 MiB DRAM walk, ~8.2 ms frames, 20 s per arm, 7 runs):
 
-| Arm | Mean frame (Âµs) | p99 per core (Âµs) |
+| Arm | Mean frame (µs) | p99 per core (µs) |
 |---|---|---|
-| no telemetry (3 runs) | 8173 / 8178 / 8173 | 9041 â€“ 9385 |
-| `--perf-every 1` (default rate, 2 runs) | 8172 / 8138 | 8750 â€“ 9303 |
-| 10 Hz stress (2 runs) | 8190 / 8180 | 9196 â€“ 9499 |
+| no telemetry (3 runs) | 8173 / 8178 / 8173 | 9041 – 9385 |
+| `--perf-every 1` (default rate, 2 runs) | 8172 / 8138 | 8750 – 9303 |
+| 10 Hz stress (2 runs) | 8190 / 8180 | 9196 – 9499 |
 
-The differences are within run-to-run noise (Â±0.4 %). A sample takes ~6 ms of the sysmodule's time on core 3 (where it is pinned; applications get cores 0-2), i.e. 0.6 % of core 3 at 1 Hz.
+The differences are within run-to-run noise (±0.4 %). A sample takes ~6 ms of the sysmodule's time on core 3 (where it is pinned; applications get cores 0-2), i.e. 0.6 % of core 3 at 1 Hz.
 
 **Recording cost.** Every screen capture is a capture call in the sysmodule (core 3) plus a JPEG encode, and the running app loses a little memory bandwidth. Measured on the OLED with `tools/nxbench` (20 s per arm, mean frame ~8.15 ms):
 
-| Arm | Mean frame (Âµs) | Cost |
+| Arm | Mean frame (µs) | Cost |
 |---|---|---|
 | no capture (3 runs) | 8138 / 8163 / 8124 | |
 | `run --clip-on-crash` ring, 5 fps (3 runs) | 8176 / 8201 / 8205 | +0.6 % |
 | `clip --fps 10` | 8242 | +0.9 % |
 | `clip`, full rate (~30 fps) | 8350 | +2.2 % |
 
-`--clip-on-crash` is therefore off by default. The ring lives in PC memory (10 s at 5 fps â‰ˆ 50 JPEGs); nothing is written unless the app crashes (or `--clip-always`).
+`--clip-on-crash` is therefore off by default. The ring lives in PC memory (10 s at 5 fps ≈ 50 JPEGs); nothing is written unless the app crashes (or `--clip-always`).
 
 **Visual diff.** `swkit grid ref.png` saves the 160x90 screen grid; `swkit diff ref.png` later compares the live grid with it (any 8-bit PNG works; it is resampled to 160x90). A pixel counts as changed when a channel differs by more than `--threshold` (24); `match` is `changed_pct <= --max-changed` (2 %). Animated parts of a screen (hbmenu's wave band and clock: ~2.7 % on an untouched hbmenu) need `--mask` or a higher limit.
 
@@ -255,9 +255,9 @@ Environment: `SWITCH_HOST`, `SWITCH_PORT`, `SWITCH_CONSOLE`, `SWITCH_CONSOLES`, 
 
 Uploads to several consoles run in parallel (one TCP connection each, nothing shared on the PC); the Wi-Fi airtime is shared. Measured with a PC on 1 Gbit Ethernet, 64 MB random file: OLED alone 14.5 MB/s, Erista alone 9.4 MB/s, both at once 8.0 + 8.3 MB/s (16.3 MB/s combined).
 
-Measured over Wi-Fi (OLED / Erista): command 2.4â€“2.7 ms, 10 pipelined commands 3â€“5 ms, screenshot ~44 ms, screen grid ~45 ms, reboot to HOME 33â€“38 s. 0.6.1, OLED: `launch` â†’ app process 2.5 s, hbmenu on screen 4.3 s. OLED, 1.3 GB file: upload 14.3 MB/s, download 23.4 MB/s (`put` / `sync` uploads are hashed on the console while they are written and compared with the PC's hash, at no measurable cost: 64 MB in 4.4 s = 15 MB/s with and without; `get` reports the SHA-256 of what it received). Erista: SD upload 6.7â€“9.5 MB/s, unchanged 22 MB `sync` 1.2 s.
+Measured over Wi-Fi (OLED / Erista): command 2.4–2.7 ms, 10 pipelined commands 3–5 ms, screenshot ~44 ms, screen grid ~45 ms, reboot to HOME 33–38 s. 0.6.1, OLED: `launch` → app process 2.5 s, hbmenu on screen 4.3 s. OLED, 1.3 GB file: upload 14.3 MB/s, download 23.4 MB/s (`put` / `sync` uploads are hashed on the console while they are written and compared with the PC's hash, at no measurable cost: 64 MB in 4.4 s = 15 MB/s with and without; `get` reports the SHA-256 of what it received). Erista: SD upload 6.7–9.5 MB/s, unchanged 22 MB `sync` 1.2 s.
 
-Clients: since 0.8.5 the sysmodule accepts 8 clients (0.3.3â€“0.8.4: 3). Over the cap it drops a client idle for â‰¥30 s; if every client was active in the last 30 s, the newcomer gets `ERR busy` and swkit retries with backoff for `SWKIT_BUSY_WAIT` s (default 20) before exiting 3. Before 0.8.5 the oldest client was reset even mid-command (WinError 10054 / "did not answer rebootCaps").
+Clients: since 0.8.5 the sysmodule accepts 8 clients (0.3.3–0.8.4: 3). Over the cap it drops a client idle for ≥30 s; if every client was active in the last 30 s, the newcomer gets `ERR busy` and swkit retries with backoff for `SWKIT_BUSY_WAIT` s (default 20) before exiting 3. Before 0.8.5 the oldest client was reset even mid-command (WinError 10054 / "did not answer rebootCaps").
 
 Per-arm version check: `swkit info --expect-kit 0.8.5` prints one `kit=<have> expect=<want> OK|MISMATCH` line and exits 5 on a mismatch.
 
@@ -265,25 +265,25 @@ Per-arm version check: `swkit info --expect-kit 0.8.5` prints one `kit=<have> ex
 Before trusting `audio` / `clip --audio` on a console, run once per kit version and title build:
 1. `swkit info --expect-kit <ver>` (0.8.4 or newer: earlier kits break the second stream per boot).
 2. Title NACP `video_capture` (offset 0x3035, not 0x3034 = screenshot) must be non-zero: `swkit grcprobe video 3` refuses with "NACP video_capture=0" otherwise. Forwarders must set it.
-3. Title running for â‰¥30 s (not HOME): `swkit grcprobe audio 5` â†’ `pkts` > 0, `stuck` 0.
-4. `swkit audio a.wav --seconds 10` â†’ `drops` 0 and a non-silent peak (above âˆ’60 dBFS while the title makes sound).
-5. `swkit clip c.mp4 --seconds 10 --audio` â†’ ffprobe shows h264 + aac streams.
+3. Title running for ≥30 s (not HOME): `swkit grcprobe audio 5` → `pkts` > 0, `stuck` 0.
+4. `swkit audio a.wav --seconds 10` → `ok` true, `drops` 0, `first_sound_s` 0 and `peak_dbfs` above −60 while the title makes sound. Packet counts alone prove nothing: grc:d has delivered all-zero PCM with rc 0 / drops 0 while the title played sound (OLED 2026-12-16, cause open). Since 0.8.5 swkit reports that as `ok: false` "digital silence" (`clip --audio`: `audio_error`).
+5. `swkit clip c.mp4 --seconds 10 --audio` → ffprobe shows h264 + aac streams.
 VALID = all five. Keep the default reader core (2); core 0 dropped ~4 % of packets under a busy game (OLED, 2026-12-16). grc:d `Begin` runs once per boot (the kit tracks it); a reader blocked inside grc:d returns only when the title sends data or exits, so commands time out and report `stuck=1`, and later calls are refused until then.
 
 ### Remote reboot
-- `entry 0` = plain reboot: hekate boots its autoboot entry (or AtmosphÃ¨re boots directly from a non-hekate reboot payload). This is the default; `swkit setup` tells you whether it is safe on this console.
-- `entry N` (1-based in file order, `[config]` excluded; `list` 0 = `bootloader/hekate_ipl.ini`, 1 = `bootloader/ini/*.ini`): Mariko does a plain reboot when N is hekate's autoboot entry, otherwise it writes hekate's RTC reboot reason (N â‰¤ 15). Erista always lands on hekate's autoboot entry, so N must be that entry (the payload route that could change it hung the sysmodule; `--payload` forces it).
+- `entry 0` = plain reboot: hekate boots its autoboot entry (or Atmosphère boots directly from a non-hekate reboot payload). This is the default; `swkit setup` tells you whether it is safe on this console.
+- `entry N` (1-based in file order, `[config]` excluded; `list` 0 = `bootloader/hekate_ipl.ini`, 1 = `bootloader/ini/*.ini`): Mariko does a plain reboot when N is hekate's autoboot entry, otherwise it writes hekate's RTC reboot reason (N ≤ 15). Erista always lands on hekate's autoboot entry, so N must be that entry (the payload route that could change it hung the sysmodule; `--payload` forces it).
 - Guards, checked on the console before anything is written:
-  - **NAND**: the target entry must boot the NAND that is running (emuMMC stays emuMMC, sysMMC stays sysMMC). Running mode from AtmosphÃ¨re (spl config 65007); target from `emummcforce=1` / `emummc_force_disable=1` in the entry, else `emummc/emummc.ini` `enabled`. `--nand-any` overrides.
+  - **NAND**: the target entry must boot the NAND that is running (emuMMC stays emuMMC, sysMMC stays sysMMC). Running mode from Atmosphère (spl config 65007); target from `emummcforce=1` / `emummc_force_disable=1` in the entry, else `emummc/emummc.ini` `enabled`. `--nand-any` overrides.
   - **Stock**: an entry with `stock=1` is refused (no CFW, no remote access afterwards).
   - **Chain** (Erista): refused when `reboot_payload.bin` is missing, when `power_menu_reboot_function` is not `payload`, or when the payload is hekate without an autoboot entry. `--chain-ok` for consoles booted by a modchip.
   - **Kip** (opt-in): with `kipmatch` set, the target entry must load a kip whose path contains it.
 - Confirmed only when the command's connection dies **and** the uptime afterwards is lower than the time since the command.
-- **Auto-unlock** (no PC presses needed): the sysmodule writes `config/nx-autodev/unlock_once` before rebooting. After boot it classifies the screen from its layout every 1 s (same rules for Basic White and Basic Black): black â†’ HOME every 2.5 s to wake (HOS turns the display off ~1 s after showing the lock screen); Start screen â†’ **ZR**, Screen Lock screen â†’ **ZR Ã—3** (any button unlocks; ZR does nothing on HOME or in dialogs, so a misread frame cannot launch a tile or confirm a prompt); HOME â†’ done. It stops on HOME, when an application starts, or after 200 s, and logs to `unlock_once.log`. Measured (0.6.1): OLED with Screen Lock 12 s, Erista without 2.4 s after the system menu starts.
+- **Auto-unlock** (no PC presses needed): the sysmodule writes `config/nx-autodev/unlock_once` before rebooting. After boot it classifies the screen from its layout every 1 s (same rules for Basic White and Basic Black): black → HOME every 2.5 s to wake (HOS turns the display off ~1 s after showing the lock screen); Start screen → **ZR**, Screen Lock screen → **ZR ×3** (any button unlocks; ZR does nothing on HOME or in dialogs, so a misread frame cannot launch a tile or confirm a prompt); HOME → done. It stops on HOME, when an application starts, or after 200 s, and logs to `unlock_once.log`. Measured (0.6.1): OLED with Screen Lock 12 s, Erista without 2.4 s after the system menu starts.
 - `swkit reboot` then waits for HOME with the launch tile (ZR on Start frames, R+A on the profile picker, HOME on a dark screen), keeps the frames, and writes an ALERT file if it does not get there.
 
 ### Protocol (TCP 6000)
-Plain text, one command per line (`\r\n`), replies end with `\n`; binary replies have a text header with the byte count. SD paths are relative to `sdmc:/` (no `..`, empty or `.` components) and escaped: space â†’ `%20`, `%` â†’ `%25` (any `%XX` is decoded; control characters are refused). `fileList` / `fileHash` print names decoded.
+Plain text, one command per line (`\r\n`), replies end with `\n`; binary replies have a text header with the byte count. SD paths are relative to `sdmc:/` (no `..`, empty or `.` components) and escaped: space → `%20`, `%` → `%25` (any `%XX` is decoded; control characters are refused). `fileList` / `fileHash` print names decoded.
 ```
 getVersion                 -> 2.5
 click A | press A | release A | setStick LEFT x y | touch x y | touchDraw x1 y1 x2 y2 ... | clickSeq ...
@@ -320,7 +320,7 @@ A command line has at most 256 words and must arrive within 5 s; `touch` / `touc
 
 ### Security
 Without a token the service is open to the LAN. Files in `sdmc:/config/nx-autodev/`:
-- **`token`** (first line, 8â€“64 printable characters): every client must send `auth <token>` first; a wrong token closes the connection. Unauthenticated connections are closed after 10 s and are the first to make room when a 4th client connects; they can never push out a logged-in client that was active in the last 30 s. Set it with `swkit put token.txt config/nx-autodev/token --force`, reboot, then pass `--token` / `SWITCH_TOKEN` / consoles.json `"token"`. Plain text: it keeps others out, it is not encryption.
+- **`token`** (first line, 8–64 printable characters): every client must send `auth <token>` first; a wrong token closes the connection. Unauthenticated connections are closed after 10 s and are the first to make room when a 4th client connects; they can never push out a logged-in client that was active in the last 30 s. Set it with `swkit put token.txt config/nx-autodev/token --force`, reboot, then pass `--token` / `SWITCH_TOKEN` / consoles.json `"token"`. Plain text: it keeps others out, it is not encryption.
 - **`allow_memory`** (empty file): enables upstream's `peek*` / `poke*` / `pointer*` / `freeze*`; off by default.
 - **Write-protected** (need `force`): `atmosphere/`, `bootloader/`, `Nintendo/`, `emummc/`, `config/nx-autodev/`, `payload.bin`, `boot.dat`, `boot.ini`, `exosphere.ini`, `hbmenu.nro`. **Read-protected**: `Nintendo/`, `emummc/`, `backup/`, `config/nx-autodev/`. A top-level name containing `~` (a possible FAT short alias such as `ATMOSP~1`) counts as protected for both; path components ending in `.` or a space are refused. A protected file replaced with `force` is journaled, so a power loss between the two renames restores the old file at the next boot. `force` is a plain argument: these rules prevent mistakes, they are not access control (use the token for that).
 
@@ -328,14 +328,14 @@ Without a token the service is open to the LAN. Files in `sdmc:/config/nx-autode
 
 | Change | Why |
 |---|---|
-| Heap 4.5 MiB â†’ 2 MiB, `sb_efficiency = 1`, capture buffer reserved once, small thread stacks | Stock crashed `am` at boot on HOS 22.5 next to other sysmodules, and lost screenshots in a fragmented heap. |
-| Replies flushed at once, no loop sleep (poll wakes on data), several queued lines handled per wake | ~100 ms â†’ ~2.4 ms per command; 10 pipelined commands ~4 ms. |
+| Heap 4.5 MiB → 2 MiB, `sb_efficiency = 1`, capture buffer reserved once, small thread stacks | Stock crashed `am` at boot on HOS 22.5 next to other sysmodules, and lost screenshots in a fragmented heap. |
+| Replies flushed at once, no loop sleep (poll wakes on data), several queued lines handled per wake | ~100 ms → ~2.4 ms per command; 10 pipelined commands ~4 ms. |
 | Capture via one reserved buffer, per-client timeouts, line / upload framing checks, leak fix | One bad client or a refused capture no longer breaks the service. |
 | Screen commands (`screenGrid`, `screenClass`, ...) | The console recognises HOME / Start / dialogs / picker itself, in both themes. |
 | `sysinfo`, file commands, `bootInfo`, `rebootTo`, auto-unlock, `launchTile` | Files, health, reboot back to HOME and app launch without touching the console. |
-| `perfStat`, `sysCheck`, `netTest`, `inputState`, launch counter | Telemetry without capture, a settings check, a console â†’ PC firewall test, macro recording, and "reboot before R+A launches start failing". |
+| `perfStat`, `sysCheck`, `netTest`, `inputState`, launch counter | Telemetry without capture, a settings check, a console → PC firewall test, macro recording, and "reboot before R+A launches start failing". |
 | Token, memory commands off by default, protected paths, 3-client cap, release held buttons on disconnect | Keeps casual LAN clients and crashing scripts from doing damage. The token is plain text and the protected-path list guards against mistakes, not attackers (`force` is a plain argument). |
-| Bulk data sent in 32 KB poll-gated pieces; watchdog thread (45 s without progress â†’ the client socket is shut down); per-line and upload-rate deadlines; non-blocking `netTest` connect; busy replies instead of waiting on input locks; clamped `configure` values | A single large `send()` could block forever inside the console's socket service and freeze the sysmodule; slow or stalled clients could hold the single-threaded service. |
+| Bulk data sent in 32 KB poll-gated pieces; watchdog thread (45 s without progress → the client socket is shut down); per-line and upload-rate deadlines; non-blocking `netTest` connect; busy replies instead of waiting on input locks; clamped `configure` values | A single large `send()` could block forever inside the console's socket service and freeze the sysmodule; slow or stalled clients could hold the single-threaded service. |
 | `setSleep`, `fileGet off= max=` | Auto-Sleep switch for unattended use; reading the end of a growing log. |
 
 ### Licence and attribution
