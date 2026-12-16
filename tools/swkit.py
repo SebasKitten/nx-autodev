@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.8.7"
+VERSION = "0.8.8"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -217,9 +217,19 @@ class Conn:
                 progress(got)
         return got
 
+    def _first_line(self, cmd, timeout):
+        # 0.8.8: the kit writes "ERR busy" and closes at once; when our command is still unread there, the close is a
+        # reset and the busy line can be lost (WinError 10053 / 10054). On a fresh connection that counts as busy.
+        try:
+            self.send(cmd)
+            return self.line(timeout)
+        except (OSError, SwkitError) as e:
+            if not self._fresh or not ("connection" in str(e).lower() or isinstance(e, OSError)):
+                raise
+            return f"ERR busy (connection reset: {e})"
+
     def query(self, cmd, timeout=None) -> str:
-        self.send(cmd)
-        ln = self.line(timeout)
+        ln = self._first_line(cmd, timeout)
         if ln.startswith("ERR busy") and self._fresh:
             # 0.8.5: the kit refused this connection at accept (cap); without a version check the refusal shows up as
             # the reply to the first command. Reconnect with backoff and resend once the kit has room.
@@ -230,8 +240,7 @@ class Conn:
                 pause = min(pause * 2, 4.0)
                 self.close()
                 self._open(self.host, self.port, self.timeout, None)
-                self.send(cmd)
-                ln = self.line(timeout)
+                ln = self._first_line(cmd, timeout)
         if ln.startswith("ERR busy"):
             raise SwkitError(f"console busy: {ln}", EXIT_BUSY)
         self._fresh = False
@@ -2971,9 +2980,17 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=44, force=False, on_start
     out = Path(out)
     # 0.8.7 pre-roll: grc:d sometimes starts silent (OLED 0.8.6: first sound at 4.77 s, 0.8.5: 0 s); record the extra
     # seconds first and keep them out of the WAV (their level summary is reported as preroll_first_sound_s).
+    # 0.8.8: preroll="auto" (S = max wait, default 20): drop leading zero samples until the first sound, then keep
+    # `seconds`; the rest of the stream is read and discarded (END stats still arrive). OLED 0.8.7: silence lasted
+    # 11.6 s after Begin, longer than the fixed 6 s pre-roll.
     import math
-    pre = max(0, math.ceil(preroll)) if preroll else 0
-    skip = pre * AUDIO_BPS
+    auto = isinstance(preroll, str)
+    if auto:
+        pre = math.ceil(float(preroll[5:] or 20)) if preroll.startswith("auto:") else 20
+    else:
+        pre = max(0, math.ceil(preroll)) if preroll else 0
+    skip = 0 if auto else pre * AUDIO_BPS
+    keep_max = int(seconds * 48000) * 4
     with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 4)) as c:   # 0.8.0 no Begin; 0.8.0-0.8.2 wrong NACP byte; 0.8.0-0.8.3 only one stream per boot (fd 1 reuse)
         c.send(f"audioStream {int(seconds) + pre} core={int(core)} prio={int(prio)}" + (" force" if force else "")
                + (" begin=skip" if no_begin else ""))
@@ -2989,6 +3006,7 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=44, force=False, on_start
         total = 0
         lv, lv0 = AudioLevels(), AudioLevels()
         left = [skip]
+        st = {"on": not auto, "kept": 0, "pre": 0}
 
         def sink(b):
             if left[0]:
@@ -2996,7 +3014,17 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=44, force=False, on_start
                 lv0.feed(b[:k])
                 left[0] -= k
                 b = b[k:]
-            if b:
+            if not st["on"]:
+                i = next((j for j in range(0, len(b) - 3, 4) if b[j:j + 4] != b"\0\0\0\0"), None)
+                if i is None:
+                    st["pre"] += len(b)
+                    return
+                st["pre"] += i
+                st["on"] = True
+                b = b[i:]
+            if b and st["kept"] < keep_max:
+                b = b[:keep_max - st["kept"]]
+                st["kept"] += len(b)
                 f.write(b)
                 lv.feed(b)
         with open(out, "wb") as f:
@@ -3007,9 +3035,8 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=44, force=False, on_start
                     break
                 if n > 0x20000:
                     raise SwkitError(f"audio: bad chunk length {n}")
-                k0 = left[0]
                 c.stream(n, sink, idle=15)
-                total += n - min(k0, n)
+            total = st["kept"]
             f.seek(0)
             f.write(wav_header(total))
         end = parse_kv(c.line(timeout=5))
@@ -3022,10 +3049,13 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=44, force=False, on_start
         res["sndbuf"] = hdr.get("sndbuf")
     if end.get("ring_hi") is not None:
         res["ring_hi"] = end.get("ring_hi")
-    if pre:
+    if auto:
+        res["preroll_s"] = round(st["pre"] / AUDIO_BPS, 2)   # leading silence dropped
+        res["preroll_max_s"] = pre
+    elif pre:
         res["preroll_s"] = pre
         res["preroll_first_sound_s"] = lv0.result()["first_sound_s"]
-    if total and res["first_sound_s"] is None:
+    if (total or auto) and res["first_sound_s"] is None:
         # 0.8.5: grc:d can deliver all-zero PCM with rc 0 / drops 0 while the title plays sound (OLED 2026-12-16,
         # cause open). Never report that as a good recording.
         res.update(ok=False, error="digital silence: grc:d delivered only zero samples (title muted, or the recording "
@@ -3055,7 +3085,8 @@ def cmd_audio(cfg, args):
     """0.8.0: record what the console plays (the running title's final mix) into a WAV, PCM s16 stereo 48 kHz.
     Read-only for the console's UI; the first use after a boot starts grc:d's game-recording feed (until the reboot)."""
     return audio_stream(cfg, args.seconds, Path(args.output), core=args.core, prio=args.prio, force=args.force,
-                        no_begin=args.no_begin, preroll=args.preroll)
+                        no_begin=args.no_begin,
+                        preroll=args.preroll if str(args.preroll).startswith("auto") else float(args.preroll))
 
 
 # ---------------------------------------------------------------- 0.5.0: wake, doctor
@@ -3848,8 +3879,9 @@ def build_parser():
     p.add_argument("--seconds", type=float, default=10.0, help="1-600")
     p.add_argument("--core", type=int, default=2, choices=range(4), help="console core of the reader thread (default 2, off core 3)")
     p.add_argument("--prio", type=int, default=44, help="reader thread priority 44-63 (63 = lowest; default 44 since 0.8.7)")
-    p.add_argument("--preroll", type=float, default=6.0, metavar="S",
-                   help="record S extra seconds first and discard them (grc:d sometimes starts silent: 4.8 s seen on the OLED; default 6)")
+    p.add_argument("--preroll", default="auto", metavar="auto[:S]|S",
+                   help="auto (default; S = max wait, 20): drop leading silence until the first sound, then keep --seconds; "
+                        "a number: record that many extra seconds and discard them. grc:d sometimes starts silent (up to 11.6 s seen)")
     p.add_argument("--force", action="store_true", help="try even when the title's NACP cannot be read (grc:d hangs if capture is off)")
     p.add_argument("--no-begin", action="store_true", help="never call grcdBegin (refuses unless one is recorded for this boot)")
     p = sp.add_parser("doctor", help="check everything that breaks unattended use (console settings, reboot setup, firewall)")

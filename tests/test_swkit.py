@@ -177,11 +177,17 @@ class AudioCmdTest(KitBase):
             rc, r = self.sw("audio", os.path.join(self.tmp, "s.wav"), "--seconds", "2", "--preroll", "0")
             self.assertEqual(rc, 0, r)
             self.assertAlmostEqual(r["peak_dbfs"], -12.3, delta=0.5)
+            rc, r = self.sw("audio", os.path.join(self.tmp, "a.wav"), "--seconds", "2")   # 0.8.8 default: preroll auto
+            self.assertEqual(rc, 0, r)
+            self.assertEqual((r["bytes"], r["preroll_s"], r["first_sound_s"]), (2 * 192000, 0.0, 0.0))
             mock_autodev.State.audio_silent = True
-            rc, r = self.sw("audio", os.path.join(self.tmp, "z.wav"), "--seconds", "2")
+            rc, r = self.sw("audio", os.path.join(self.tmp, "z.wav"), "--seconds", "2", "--preroll", "0")
             self.assertNotEqual(rc, 0, r)
             self.assertIn("digital silence", r["error"])
             self.assertEqual(r["zero_s"], 2)
+            rc, r = self.sw("audio", os.path.join(self.tmp, "z2.wav"), "--seconds", "2", "--preroll", "auto:1")
+            self.assertNotEqual(rc, 0, r)   # silence for the whole wait: nothing kept, still digital silence
+            self.assertIn("digital silence", r["error"])
         finally:
             mock_autodev.State.audio_silent = False
             mock_autodev.State.kit, mock_autodev.State.title = old

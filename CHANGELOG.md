@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.8.7 (2026-12-16, not yet device-tested)
+## 0.8.8 (2026-12-16, not yet device-tested)
+- OLED 0.8.7: audio alone 0 drops (ring_hi 90 KB); with perf polling in parallel 8/3808 drops, ring_hi at the 256 KB cap. Sender priority 0x28 (above the main loop that serves perf); ring 384 KB (2.0 s).
+- swkit `audio --preroll auto[:S]` (new default; S = max wait, 20): drops leading silence until the first sound, then keeps `--seconds`. 0.8.7's fixed 6 s pre-roll missed an 11.6 s silent start. `preroll_s` = silence dropped.
+- swkit: a reset while the kit refuses a client over its cap counts as "busy" and is retried (was a flaky test: WinError 10053).
+
+## 0.8.7 (2026-12-16; OLED: drops 0 alone, 0.2 % with perf in parallel)
 - Fix (likely cause of audio drops): the stream sender ran on the reader's core and priority (default core 2 = a game core, priority 63 = lowest), so a busy game starved it and the ring overflowed (OLED: 0.8.5 39 %, 0.8.6 14 % with the 128 KiB send buffer applied). The sender now runs on core 3 at 0x2C; swkit's default reader priority is 44. `AUDIO END` reports `ring_hi=` (ring high-water bytes).
 - swkit `audio --preroll S` (default 6): records S extra seconds and discards them; grc:d sometimes starts silent (first sound 4.77 s on the OLED with 0.8.6, 0 s with 0.8.5). Reports `preroll_s`, `preroll_first_sound_s`. `clip --audio` does not pre-roll.
 
