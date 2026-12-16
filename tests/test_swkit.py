@@ -154,11 +154,29 @@ class FocusCmdTest(KitBase):
 
 
 class AudioCmdTest(KitBase):
+    def test_nacp_field(self):
+        """0.8.3: video_capture is 0x3035; 0.8.0-0.8.2 read 0x3034 (screenshot). fwdd2: screenshot=2, video_capture=0."""
+        mock_autodev.State.kit, mock_autodev.State.title = "0.8.3", "05BE40D400010000"
+        mock_autodev.State.screenshot, mock_autodev.State.video_capture = 2, 0
+        try:
+            rc, r = self.sw("grcprobe", "video", "1")
+            self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+            self.assertIn("video capture off", r["error"])
+            mock_autodev.State.screenshot, mock_autodev.State.video_capture = 0, 2   # retail: screenshot allowed (0), capture on
+            rc, r = self.sw("grcprobe", "video", "1")
+            self.assertEqual((rc, r["vc"]), (0, 2), r)
+            mock_autodev.State.kit = "0.8.2"
+            swkit._KIT.clear()
+            rc, r = self.sw("grcprobe", "video", "1")
+            self.assertEqual(rc, swkit.EXIT_REFUSED, r)   # swkit 0.8.3 refuses kits that read the wrong byte
+        finally:
+            mock_autodev.State.screenshot = 0
+
     def test_grcprobe(self):
-        mock_autodev.State.kit, mock_autodev.State.title = "0.8.1", "0100000000010000"
+        mock_autodev.State.kit, mock_autodev.State.title = "0.8.2", "0100000000010000"
         rc, r = self.sw("grcprobe", "video", "2")
-        self.assertEqual(rc, swkit.EXIT_REFUSED, r)   # needs 0.8.2
-        mock_autodev.State.kit = "0.8.2"
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)   # needs 0.8.3
+        mock_autodev.State.kit = "0.8.3"
         swkit._KIT.clear()
         rc, r = self.sw("grcprobe", "audio", "2", "--no-begin")
         self.assertEqual(rc, swkit.EXIT_REFUSED, r)
@@ -186,7 +204,7 @@ class AudioCmdTest(KitBase):
         self.assertEqual(rc, swkit.EXIT_REFUSED, r)
 
     def test_wav(self):
-        mock_autodev.State.kit, mock_autodev.State.title = "0.8.1", "0100000000010000"
+        mock_autodev.State.kit, mock_autodev.State.title = "0.8.3", "0100000000010000"
         p = os.path.join(self.tmp, "a.wav")
         rc, r = self.sw("audio", p, "--seconds", "1")
         self.assertEqual((rc, r["bytes"], r["s"], r["begun"]), (0, 192000, 1.0, "new"), r)
@@ -199,7 +217,7 @@ class AudioCmdTest(KitBase):
         self.assertEqual((rc, r["begun"]), (0, "boot"), r)   # second call: no new Begin
 
     def test_refusals(self):
-        mock_autodev.State.kit = "0.8.1"
+        mock_autodev.State.kit = "0.8.3"
         mock_autodev.State.title = ""
         rc, r = self.sw("audio", os.path.join(self.tmp, "b.wav"), "--seconds", "1")
         self.assertEqual(rc, swkit.EXIT_REFUSED, r)
@@ -210,7 +228,7 @@ class AudioCmdTest(KitBase):
         self.assertIn("video capture off", r["error"])
 
     def test_no_begin_refused_before_begin(self):
-        mock_autodev.State.kit, mock_autodev.State.title = "0.8.1", "0100000000010000"
+        mock_autodev.State.kit, mock_autodev.State.title = "0.8.3", "0100000000010000"
         rc, r = self.sw("audio", os.path.join(self.tmp, "c.wav"), "--seconds", "1", "--no-begin")
         self.assertEqual(rc, swkit.EXIT_REFUSED, r)
         self.assertIn("begin=skip", r["error"])

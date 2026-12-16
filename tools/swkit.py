@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.8.2"
+VERSION = "0.8.3"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -1122,7 +1122,7 @@ def cmd_focus(cfg, args):
 def cmd_grcprobe(cfg, args):
     """0.8.2: read one grc:d stream for N s and count packets (no data kept). video pkts=0 -> no recording session for
     the running title; video >0 but audio 0 -> recording runs, its audio feed is empty."""
-    with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 2)) as c:
+    with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 3)) as c:
         ln = c.query(f"grcProbe {args.stream} {int(args.seconds)}" + (" begin=skip" if args.no_begin else ""),
                      timeout=int(args.seconds) + 15)
     if ln.startswith("ERR"):
@@ -2879,7 +2879,7 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start
     monotonic time the stream header arrived (~ the first sample, for muxing). Needs nx-autodev 0.8.0 and a title whose
     NACP allows video capture."""
     out = Path(out)
-    with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 1)) as c:   # 0.8.0 never called grcdBegin (reader blocks)
+    with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 3)) as c:   # 0.8.0 never called grcdBegin; 0.8.0-0.8.2 read the NACP screenshot byte as video_capture
         c.send(f"audioStream {int(seconds)} core={int(core)} prio={int(prio)}" + (" force" if force else "")
                + (" begin=skip" if no_begin else ""))
         ln = c.line(timeout=12)   # setup: NACP check + up to 2 x 3 s waiting for grc:d

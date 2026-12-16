@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.8.2 (2026-12-16, not yet device-tested)
+## 0.8.3 (2026-12-16, not yet device-tested)
+- Fix: the video-capture check read NACP byte 0x3034 (`screenshot`); `video_capture` is 0x3035. It now uses the libnx `NacpStruct` field, with a build-time `_Static_assert` on the layout. 0.8.0-0.8.2 refused retail titles (screenshot 0 = allowed) and accepted titles with capture off. swkit `audio` / `grcprobe` now need kit 0.8.3.
+
+## 0.8.2 (2026-12-16, device: both grc:d streams 0 packets on a title with video_capture=0)
 - `grcProbe video|audio <s>` / `swkit grcprobe video|audio [s]`: counts grc:d packets on one stream (no data kept) to diagnose capture: video 0 packets = no recording session for the running title.
 - grcdBegin guard: an in-memory once-per-process flag first, the boot marker file only across kit reloads.
 - Known: 0.8.1 audio blocks on the OLED (HOS 22.5) with the BeamNG diag forwarder (NACP VideoCapture 2) while game audio plays; cause still open.

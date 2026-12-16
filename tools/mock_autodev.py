@@ -51,7 +51,12 @@ class State:
     sleep_console = 5
     sessions = 500        # resStat system sessions in use
     input_seq = []        # inputState replies: (buttons, lx, ly[, seen]) per poll
-    video_capture = 2     # 0.8.0: NACP VideoCapture of the running title (0 = audioStream refused)
+    video_capture = 2     # 0.8.0: NACP video_capture (0x3035) of the running title (0 = audioStream refused)
+    screenshot = 0        # 0.8.3: NACP screenshot (0x3034); kits 0.8.0-0.8.2 read this byte as video_capture
+
+    @classmethod
+    def vc(cls):
+        return cls.video_capture if cls.kit >= "0.8.3" else cls.screenshot
     audio_begun = False   # 0.8.0: grc:d Begin done this boot
 
 
@@ -201,14 +206,14 @@ class Handler(socketserver.StreamRequestHandler):
                     reply("ERR no title running")
                 elif "begin=skip" in a and not State.audio_begun:
                     reply("ERR begin=skip but no grcdBegin is recorded for this boot (Transfer would block)")
-                elif State.video_capture == 0:
+                elif State.vc() == 0:
                     reply("ERR title %s has video capture off (NACP 0x3034=0)" % State.title.lower())
                 else:
                     begun = "proc" if State.audio_begun else "new"
                     State.audio_begun = True
                     pk = secs * (30 if a[0] == "video" else 47)
                     reply("GRCPROBE stream=%s seconds=%d pkts=%d bytes=%d rc=0x0 stuck=0 begun=%s vc=%d title=%s"
-                          % (a[0], secs, pk, pk * 4096, begun, State.video_capture, State.title.lower()))
+                          % (a[0], secs, pk, pk * 4096, begun, State.vc(), State.title.lower()))
             elif cmd == "audioStream" and State.kit >= "0.8.0":   # 0.8.0: 1 kHz sine, chunked like the sysmodule
                 secs = int(a[0]) if a and a[0].isdigit() else 0
                 kv = dict(x.split("=", 1) for x in a[1:] if "=" in x)
@@ -218,7 +223,7 @@ class Handler(socketserver.StreamRequestHandler):
                     reply("ERR no title running")
                 elif kv.get("begin") == "skip" and not State.audio_begun:
                     reply("ERR begin=skip but no grcdBegin is recorded for this boot (Transfer would block)")
-                elif State.video_capture == 0:
+                elif State.vc() == 0:
                     reply("ERR title %s has video capture off (NACP 0x3034=0): grc:d gives no audio" % State.title.lower())
                 else:
                     import math
