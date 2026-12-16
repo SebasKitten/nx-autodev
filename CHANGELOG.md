@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.8.8 (2026-12-16, not yet device-tested)
+## 0.8.9 (2026-12-16, diagnostics build, not yet device-tested)
+- Audio drop diagnostics: `AUDIO END` adds send_max_ms / send_slow (sends > 100 ms) / send_ms / full_ms (first full ring) / gaps / tl; then `AUDIO TL` (per second: drops, ring KB, longest send ms, Wi-Fi bars 0-3 from nifm, -1 = n/a; nifm exposes no RSSI or link rate) and `AUDIO GAPS` (kept-stream byte offset:length of each dropped run), ending with `AUDIO DONE`.
+- swkit `audio`: `gaps` ([t_s in the WAV, s dropped]) for skipping spliced regions, `recv_gaps` (PC side, > 100 ms without a chunk), `t_local`, and `<wav>.meta.json` with the timeline; `--raw` makes the receiver only write `<out>.raw` and builds the WAV afterwards.
+
+## 0.8.8 (2026-12-16; OLED: drops 5.1 % with perf, 7.2 % alone, ring full)
 - OLED 0.8.7: audio alone 0 drops (ring_hi 90 KB); with perf polling in parallel 8/3808 drops, ring_hi at the 256 KB cap. Sender priority 0x28 (above the main loop that serves perf); ring 384 KB (2.0 s).
 - swkit `audio --preroll auto[:S]` (new default; S = max wait, 20): drops leading silence until the first sound, then keeps `--seconds`. 0.8.7's fixed 6 s pre-roll missed an 11.6 s silent start. `preroll_s` = silence dropped.
 - swkit: a reset while the kit refuses a client over its cap counts as "busy" and is retried (was a flaky test: WinError 10053).

@@ -180,6 +180,16 @@ class AudioCmdTest(KitBase):
             rc, r = self.sw("audio", os.path.join(self.tmp, "a.wav"), "--seconds", "2")   # 0.8.8 default: preroll auto
             self.assertEqual(rc, 0, r)
             self.assertEqual((r["bytes"], r["preroll_s"], r["first_sound_s"]), (2 * 192000, 0.0, 0.0))
+            mock_autodev.State.kit = "0.8.9"   # timeline + gap trailer, raw mode
+            swkit._KIT.clear()
+            rc, r = self.sw("audio", os.path.join(self.tmp, "g.wav"), "--seconds", "2", "--preroll", "0", "--raw")
+            self.assertEqual(rc, 0, r)
+            self.assertEqual(r["bytes"], 2 * 192000)
+            self.assertEqual(r["gaps"], [[1.0, 0.021]])
+            self.assertEqual((r["send_max_ms"], r["wifi_bars_min"]), (12, 3))
+            self.assertTrue(os.path.exists(r["raw"]) and os.path.exists(r["meta"]))
+            mock_autodev.State.kit = "0.8.5"
+            swkit._KIT.clear()
             mock_autodev.State.audio_silent = True
             rc, r = self.sw("audio", os.path.join(self.tmp, "z.wav"), "--seconds", "2", "--preroll", "0")
             self.assertNotEqual(rc, 0, r)

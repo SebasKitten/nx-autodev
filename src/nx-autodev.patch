@@ -61,10 +61,10 @@ index 8f907d9..957ac5a 100644
  }
 diff --git a/sys-botbase/source/autodev_ext.h b/sys-botbase/source/autodev_ext.h
 new file mode 100644
-index 0000000..a5606ae
+index 0000000..bb5d4ec
 --- /dev/null
 +++ b/sys-botbase/source/autodev_ext.h
-@@ -0,0 +1,1374 @@
+@@ -0,0 +1,1426 @@
 +#include <stddef.h>
 +// autodev_ext.h - nx-autodev commands. Included by main.c after g_cap_buf / CAP_SIZE.
 +// stdout is the client socket (main loop dup2()s it); binary replies use fwrite. g_client_fd is set by the main loop
@@ -735,6 +735,16 @@ index 0000000..a5606ae
 +static volatile Result ax_au_rc;
 +static int ax_au_open, ax_au_th_open;
 +static Thread ax_au_th;
++// 0.8.9 diagnostics (root 2026-12-16: measure the drop cause before tuning). Per-second timeline (reader: drops, ring
++// peak; sender: longest send, Wi-Fi bars from nifm, -1 = unavailable) and the gap list (kept-stream byte offset of
++// each run of dropped packets, dropped bytes). Sent after AUDIO END as "AUDIO TL" / "AUDIO GAPS" lines.
++#define AX_AU_TLN 700
++#define AX_AU_GAPN 512
++typedef struct { u16 drops, ring_kb, send_ms; s8 bars; u8 pad; } ax_au_tl_t;
++static ax_au_tl_t ax_au_tl[AX_AU_TLN];
++static u64 ax_au_t0, ax_au_gap_off[AX_AU_GAPN]; static u32 ax_au_gap_len[AX_AU_GAPN], ax_au_gapn; static int ax_au_lastdrop;
++static volatile u64 ax_au_full_ms;   // first time the ring was full (ms after start, 0 = never)
++static inline u32 ax_au_sec(void) { u64 s = armTicksToNs(armGetSystemTick() - ax_au_t0) / 1000000000ull; return s < AX_AU_TLN ? (u32)s : AX_AU_TLN - 1; }
 +static void ax_au_reader(void* a) {
 +    (void)a;
 +    while (__atomic_load_n(&ax_au_run, __ATOMIC_ACQUIRE)) {
@@ -747,8 +757,16 @@ index 0000000..a5606ae
 +        ax_au_ts1 = ts; ax_au_frames += nf;
 +        u64 w = ax_au_wr, r = __atomic_load_n(&ax_au_rd, __ATOMIC_ACQUIRE);
 +        if (w - r + ds > ax_au_hiwat) ax_au_hiwat = (u32)(w - r + ds > AX_AU_RING ? AX_AU_RING : w - r + ds);
-+        if (w - r + ds > AX_AU_RING) ax_au_drops++;
-+        else {
++        {   u32 s = ax_au_sec(); u64 fill = w - r + ds; u16 kb = (u16)((fill > AX_AU_RING ? AX_AU_RING : fill) >> 10);
++            if (kb > ax_au_tl[s].ring_kb) ax_au_tl[s].ring_kb = kb; }
++        if (w - r + ds > AX_AU_RING) {
++            ax_au_drops++; ax_au_tl[ax_au_sec()].drops++;
++            if (!ax_au_full_ms) ax_au_full_ms = armTicksToNs(armGetSystemTick() - ax_au_t0) / 1000000ull + 1;
++            if (ax_au_lastdrop && ax_au_gapn) ax_au_gap_len[ax_au_gapn - 1] += ds;
++            else if (ax_au_gapn < AX_AU_GAPN) { ax_au_gap_off[ax_au_gapn] = w; ax_au_gap_len[ax_au_gapn++] = ds; }
++            ax_au_lastdrop = 1;
++        } else {
++            ax_au_lastdrop = 0;
 +            u32 o = (u32)(w % AX_AU_RING), k = ds > AX_AU_RING - o ? AX_AU_RING - o : ds;
 +            memcpy(ax_au_ring + o, ax_au_pkt, k); memcpy(ax_au_ring, ax_au_pkt + k, ds - k);
 +            __atomic_store_n(&ax_au_wr, w + ds, __ATOMIC_RELEASE);
@@ -770,6 +788,7 @@ index 0000000..a5606ae
 +}
 +static int ax_au_start(int core, int prio) {   // 0 ok
 +    ax_au_wr = ax_au_rd = 0; ax_au_drops = ax_au_pkts = ax_au_hiwat = 0; ax_au_frames = ax_au_ts0 = ax_au_ts1 = 0; ax_au_rc = 0;
++    memset(ax_au_tl, 0, sizeof ax_au_tl); ax_au_gapn = 0; ax_au_lastdrop = 0; ax_au_full_ms = 0; ax_au_t0 = armGetSystemTick();
 +    if (ax_au_th_open) { if (R_FAILED(waitSingleHandle(ax_au_th.handle, 1000000000ull))) return -1; threadWaitForExit(&ax_au_th); threadClose(&ax_au_th); ax_au_th_open = 0; }   // a reader left stuck earlier that has since returned
 +    ax_au_run = 1; ax_au_busy = 1;
 +    if (R_FAILED(threadCreate(&ax_au_th, ax_au_reader, NULL, ax_au_stack, sizeof ax_au_stack, prio, core))) { ax_au_busy = 0; return -1; }
@@ -800,7 +819,16 @@ index 0000000..a5606ae
 +    (void)a;
 +    const int fd = ax_au_tx_fd; const u64 want = ax_au_tx_want; u64 sent = 0; int ok = 1;
 +    u64 last = armGetSystemTick();
++    u64 smax = 0, stot = 0; u32 sslow = 0; s32 bsec = -1;
++    int nifm = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));
 +    while (sent < want && ok) {
++        u32 sec = ax_au_sec();
++        if ((s32)sec != bsec) {   // Wi-Fi bars once per second (nifm exposes 0-3 bars only; no RSSI / link rate)
++            bsec = (s32)sec; s8 b = -1;
++            if (nifm) { NifmInternetConnectionType t; u32 st = 0; NifmInternetConnectionStatus cs;
++                if (R_SUCCEEDED(nifmGetInternetConnectionStatus(&t, &st, &cs))) b = (s8)st; }
++            ax_au_tl[sec].bars = b;
++        }
 +        u64 r = ax_au_rd, wv = __atomic_load_n(&ax_au_wr, __ATOMIC_ACQUIRE);
 +        u64 avail = wv - r; if (avail > want - sent) avail = want - sent;
 +        if (!avail) {
@@ -811,16 +839,40 @@ index 0000000..a5606ae
 +        u32 o = (u32)(r % AX_AU_RING); u32 k = (u32)(avail > AX_AU_RING - o ? AX_AU_RING - o : avail);
 +        if (k > AX_AU_CHUNK) k = AX_AU_CHUNK;
 +        u8 hdr[4] = { (u8)k, (u8)(k >> 8), (u8)(k >> 16), (u8)(k >> 24) };
++        u64 t1 = armGetSystemTick();
 +        if (!ax_send_all(fd, hdr, 4) || !ax_send_all(fd, ax_au_ring + o, k)) ok = 0;
++        u64 dms = armTicksToNs(armGetSystemTick() - t1) / 1000000ull;
++        stot += dms; if (dms > smax) smax = dms; if (dms > 100) sslow++;
++        { u32 s = ax_au_sec(); u16 d = (u16)(dms > 65535 ? 65535 : dms); if (d > ax_au_tl[s].send_ms) ax_au_tl[s].send_ms = d; }
 +        __atomic_store_n(&ax_au_rd, r + k, __ATOMIC_RELEASE);
 +        sent += k; last = armGetSystemTick();
 +    }
++    if (nifm) nifmExit();
++    u32 nsec = ax_au_sec() + 1;
 +    int stopped = ax_au_stop(1000000000ull);
 +    if (ok) {
-+        char ln[200]; static const u8 z[4] = { 0, 0, 0, 0 };
-+        int n = snprintf(ln, sizeof ln, "AUDIO END bytes=%llu pkts=%u frames=%llu drops=%u ts0=%llu ts1=%llu rc=0x%x stuck=%d ring_hi=%u\n", (unsigned long long)sent,
-+                         ax_au_pkts, (unsigned long long)ax_au_frames, ax_au_drops, (unsigned long long)ax_au_ts0, (unsigned long long)ax_au_ts1, ax_au_rc, !stopped, ax_au_hiwat);
-+        if (ax_send_all(fd, z, 4)) ax_send_all(fd, (const u8*)ln, (u64)n);
++        static char ln[1024]; static const u8 z[4] = { 0, 0, 0, 0 };
++        int n = snprintf(ln, sizeof ln, "AUDIO END bytes=%llu pkts=%u frames=%llu drops=%u ts0=%llu ts1=%llu rc=0x%x stuck=%d ring_hi=%u"
++                         " send_max_ms=%llu send_slow=%u send_ms=%llu full_ms=%llu gaps=%u tl=%u\n", (unsigned long long)sent,
++                         ax_au_pkts, (unsigned long long)ax_au_frames, ax_au_drops, (unsigned long long)ax_au_ts0, (unsigned long long)ax_au_ts1, ax_au_rc, !stopped, ax_au_hiwat,
++                         (unsigned long long)smax, sslow, (unsigned long long)stot, (unsigned long long)(ax_au_full_ms ? ax_au_full_ms - 1 : 0), ax_au_gapn, nsec);
++        if (ax_send_all(fd, z, 4) && ax_send_all(fd, (const u8*)ln, (u64)n)) {
++            // "AUDIO TL s,drops,ring_kb,send_ms,bars;..." and "AUDIO GAPS off:len,..." (kept-stream byte offsets), 1 KB lines
++            int okl = 1;
++            for (u32 i = 0; i < nsec && okl;) {
++                int m = snprintf(ln, sizeof ln, "AUDIO TL ");
++                for (; i < nsec && m < (int)sizeof ln - 40; i++)
++                    m += snprintf(ln + m, sizeof ln - m, "%u,%u,%u,%u,%d;", i, ax_au_tl[i].drops, ax_au_tl[i].ring_kb, ax_au_tl[i].send_ms, ax_au_tl[i].bars);
++                ln[m++] = '\n'; okl = ax_send_all(fd, (const u8*)ln, (u64)m);
++            }
++            for (u32 i = 0; i < ax_au_gapn && okl;) {
++                int m = snprintf(ln, sizeof ln, "AUDIO GAPS ");
++                for (; i < ax_au_gapn && m < (int)sizeof ln - 40; i++)
++                    m += snprintf(ln + m, sizeof ln - m, "%llu:%u,", (unsigned long long)ax_au_gap_off[i], ax_au_gap_len[i]);
++                ln[m++] = '\n'; okl = ax_send_all(fd, (const u8*)ln, (u64)m);
++            }
++            if (okl) ax_send_all(fd, (const u8*)"AUDIO DONE\n", 11);
++        }
 +    }
 +    shutdown(fd, SHUT_RDWR); close(fd);
 +    __atomic_store_n(&ax_au_tx_busy, 0, __ATOMIC_RELEASE);
@@ -1635,7 +1687,7 @@ index 0000000..d3a0d9c
 +}
 +#endif
 diff --git a/sys-botbase/source/main.c b/sys-botbase/source/main.c
-index 92e6283..f405304 100644
+index 92e6283..60bf773 100644
 --- a/sys-botbase/source/main.c
 +++ b/sys-botbase/source/main.c
 @@ -3,6 +3,7 @@
@@ -1662,7 +1714,7 @@ index 92e6283..f405304 100644
 +#define HEAP_SIZE 0x00200000
 +#define THREAD_SIZE 0x8000   /* nx-autodev: was 0x1A000 x4 (425 KB of the 2 MiB heap) for the freeze / touch / key / click threads; the key / click threads are now created on first use, the freeze thread only with allow_memory */
  #define VERSION_S "2.5"
-+#define AX_KIT_VERSION "0.8.8"   // reported by rebootCaps (kit=)
++#define AX_KIT_VERSION "0.8.9"   // reported by rebootCaps (kit=)
 +static char* g_cap_buf; static const u64 CAP_SIZE = 0x7D000;   // nx-autodev: the debug capture needs the stock 0x7D000 buffer (smaller sizes are refused with rc 0x668ce); reserved ONCE at start, before the heap fragments, never freed
  
  typedef enum {

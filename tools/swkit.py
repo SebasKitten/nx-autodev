@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.8.8"
+VERSION = "0.8.9"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -2973,7 +2973,8 @@ class AudioLevels:
                 "first_sound_s": round(self.first, 2) if self.first is not None else None, "zero_s": self.zero_s}
 
 
-def audio_stream(cfg, seconds, out: Path, core=2, prio=44, force=False, on_start=None, no_begin=False, preroll=0.0) -> dict:
+def audio_stream(cfg, seconds, out: Path, core=2, prio=44, force=False, on_start=None, no_begin=False, preroll=0.0,
+                 raw=False) -> dict:
     """Record the running title's final audio mix (grc:d game-recording feed) into a WAV. on_start(t) gets the PC
     monotonic time the stream header arrived (~ the first sample, for muxing). Needs nx-autodev 0.8.0 and a title whose
     NACP allows video capture."""
@@ -3027,19 +3028,49 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=44, force=False, on_start
                 st["kept"] += len(b)
                 f.write(b)
                 lv.feed(b)
+        # 0.8.9: PC receive gaps (> 100 ms between chunk headers) and raw mode: the receiver only writes the stream to
+        # <out>.raw; pre-roll / levels / WAV are computed from the file afterwards (rules out the PC side).
+        rgaps, t_last = [], time.monotonic()
+        rawp = out.with_suffix(".raw")
         with open(out, "wb") as f:
             f.write(wav_header(0))
-            while True:
-                n = struct.unpack("<I", c.exact(4, timeout=15))[0]
-                if n == 0:
-                    break
-                if n > 0x20000:
-                    raise SwkitError(f"audio: bad chunk length {n}")
-                c.stream(n, sink, idle=15)
+            rf = open(rawp, "wb") if raw else None
+            try:
+                while True:
+                    n = struct.unpack("<I", c.exact(4, timeout=15))[0]
+                    now = time.monotonic()
+                    if now - t_last > 0.1:
+                        rgaps.append([round(t_last - t_start, 3), round(1000 * (now - t_last))])
+                    t_last = now
+                    if n == 0:
+                        break
+                    if n > 0x20000:
+                        raise SwkitError(f"audio: bad chunk length {n}")
+                    c.stream(n, rf.write if raw else sink, idle=15)
+            finally:
+                if rf:
+                    rf.close()
+            if raw:
+                with open(rawp, "rb") as rf:
+                    while True:
+                        b = rf.read(1 << 16)
+                        if not b:
+                            break
+                        sink(b)
             total = st["kept"]
             f.seek(0)
             f.write(wav_header(total))
         end = parse_kv(c.line(timeout=5))
+        tl, kgaps = [], []
+        if end.get("tl") is not None:   # 0.8.9: timeline + gap lines until AUDIO DONE
+            while True:
+                ln = c.line(timeout=5)
+                if ln.startswith("AUDIO DONE"):
+                    break
+                if ln.startswith("AUDIO TL "):
+                    tl += [[int(x) for x in e.split(",")] for e in ln[9:].strip().split(";") if e]
+                elif ln.startswith("AUDIO GAPS "):
+                    kgaps += [[int(x) for x in e.split(":")] for e in ln[11:].strip().split(",") if e]
     res = {"ok": True, "audio": str(out.resolve()), "bytes": total, "s": round(total / AUDIO_BPS, 3),
            "begun": hdr.get("begun"), "core": hdr.get("core"), "pkts": end.get("pkts"), "drops": end.get("drops", 0),
            "stuck": end.get("stuck", 0), **lv.result()}
@@ -3049,6 +3080,26 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=44, force=False, on_start
         res["sndbuf"] = hdr.get("sndbuf")
     if end.get("ring_hi") is not None:
         res["ring_hi"] = end.get("ring_hi")
+    res["t_local"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    res["recv_gaps"] = rgaps   # [t_s after the header, ms without a chunk]
+    if raw:
+        res["raw"] = str(rawp.resolve())
+    for k in ("send_max_ms", "send_slow", "send_ms", "full_ms"):
+        if end.get(k) is not None:
+            res[k] = end.get(k)
+    if end.get("tl") is not None:
+        # gaps: [t_s in the WAV, dropped s]; kit offsets count kept stream bytes, the WAV starts after the pre-roll
+        cut = skip if not auto else st["pre"]
+        res["gaps"] = [[round((o - cut) / AUDIO_BPS, 3), round(n / AUDIO_BPS, 3)] for o, n in kgaps
+                       if 0 <= o - cut <= total]
+        res["gaps_before_wav"] = sum(1 for o, _ in kgaps if o - cut < 0)
+        bars = [e[4] for e in tl if e[4] >= 0]
+        res["wifi_bars_min"] = min(bars) if bars else None
+        meta = {"t_local": res["t_local"], "gaps": res["gaps"], "recv_gaps": rgaps,
+                "timeline_cols": ["s", "drops", "ring_kb", "send_max_ms", "wifi_bars"], "timeline": tl}
+        mp = out.with_suffix(".meta.json")
+        mp.write_text(json.dumps(meta), encoding="utf-8")
+        res["meta"] = str(mp.resolve())
     if auto:
         res["preroll_s"] = round(st["pre"] / AUDIO_BPS, 2)   # leading silence dropped
         res["preroll_max_s"] = pre
@@ -3086,7 +3137,8 @@ def cmd_audio(cfg, args):
     Read-only for the console's UI; the first use after a boot starts grc:d's game-recording feed (until the reboot)."""
     return audio_stream(cfg, args.seconds, Path(args.output), core=args.core, prio=args.prio, force=args.force,
                         no_begin=args.no_begin,
-                        preroll=args.preroll if str(args.preroll).startswith("auto") else float(args.preroll))
+                        preroll=args.preroll if str(args.preroll).startswith("auto") else float(args.preroll),
+                        raw=args.raw)
 
 
 # ---------------------------------------------------------------- 0.5.0: wake, doctor
@@ -3884,6 +3936,8 @@ def build_parser():
                         "a number: record that many extra seconds and discard them. grc:d sometimes starts silent (up to 11.6 s seen)")
     p.add_argument("--force", action="store_true", help="try even when the title's NACP cannot be read (grc:d hangs if capture is off)")
     p.add_argument("--no-begin", action="store_true", help="never call grcdBegin (refuses unless one is recorded for this boot)")
+    p.add_argument("--raw", action="store_true",
+                   help="receiver only writes the stream to <out>.raw; WAV, pre-roll and levels are made from it afterwards")
     p = sp.add_parser("doctor", help="check everything that breaks unattended use (console settings, reboot setup, firewall)")
     p.add_argument("--no-net", action="store_true", help="skip the console -> PC connection test")
     p.add_argument("--launch-warn", type=int, default=60)

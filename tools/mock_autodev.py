@@ -252,7 +252,13 @@ class Handler(socketserver.StreamRequestHandler):
                         pkts += 1
                     reply(_st.pack("<I", 0))
                     reply("AUDIO END bytes=%d pkts=%d frames=%d drops=0 ts0=1000 ts1=%d rc=0x0 stuck=0"
-                          % (sent, pkts, sent // 4, 1000 + secs * 1000000))
+                          % (sent, pkts, sent // 4, 1000 + secs * 1000000)
+                          + (" ring_hi=8192 send_max_ms=12 send_slow=0 send_ms=40 full_ms=0 gaps=1 tl=%d" % secs
+                             if State.kit >= "0.8.9" else ""))
+                    if State.kit >= "0.8.9":   # one synthetic gap at 1.0 s in the kept stream (192000 bytes), 4096 bytes long
+                        reply("AUDIO TL " + "".join("%d,0,8,12,3;" % i for i in range(secs)))
+                        reply("AUDIO GAPS 192000:4096,")
+                        reply("AUDIO DONE")
                     return   # the sysmodule closes the stream connection
             elif cmd == "appTiles":   # 0.6.8: ns record order; tile 0 = the title launchTile starts in the mock
                 reply("TILES n=3 0100000000010000 0100000000020000 0100000000030000")
