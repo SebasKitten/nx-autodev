@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.10 (2026-12-16; OLED: abandon VALID, audio VALID, hbmenu fix VALID)
+- Fix: a grc:d audio Transfer that never returns no longer leaves the reader stuck until the title exits (`stuck=1`). The reader uses its own grc:d session and sends Transfer as an async request (`svcSendAsyncRequestWithUserBuffer`), waiting in 100 ms slices; on stop it closes the event and the session handle (not `serviceClose`, whose sync close request queues behind the pending Transfer) and the next stream opens a fresh session. Each abandon retires its packet / message buffers until reboot (the server may still write them); after 4 abandons in one boot audio is refused ("reboot"). `AUDIO END` and `GRCPROBE` report `abandoned=` and `gen=` (abandons this boot); swkit `abandoned`, `grcd_gen` / `gen`.
+- `grcprobe audio --force` (test): skips the title / NACP checks; on HOME the Transfer blocks and is abandoned. `--begin-none` (test): never calls Begin.
+- Measured on the OLED (HOS 22.5): forced probe on HOME → pkts 0, stuck 0, abandoned 1, reply 3 s; twice in one boot → gen 2; audio after each: ok, 0 drops. Without Begin, Transfer now fails fast (2212-0500) instead of blocking.
+- hbmenu false positive (0.8.6 fix) verified on hardware: 7 hood ↔ chase camera switches in BeamNG, every frame `other`. The image classifier alone still reads the hood view as `dialog`; console state overrides it (`screen` = `other`, `image_screen` = `dialog`).
+- Measured (0.8.9 diagnostics, OLED): with the title on 4 cores audio drops 22 % (sends up to 2.1 s, 0 Wi-Fi bars); same title on 3 cores 0 %. The cause is core-3 load, not the title's muted phase.
+- mock: numeric version compares (0.8.10 > 0.8.9).
+
 ## 0.8.9 (2026-12-16; OLED audio gate VALID with the title off core 3)
 - Measured cause of the 0.8.5-0.8.8 audio drops: the title's core-3 load starves the console's Wi-Fi / socket services (send stalls up to 1.8 s, nifm 0 bars). With the title on 3 cores: 0 drops, sends ≤ 6 ms. README gate updated.
 - Audio drop diagnostics: `AUDIO END` adds send_max_ms / send_slow (sends > 100 ms) / send_ms / full_ms (first full ring) / gaps / tl; then `AUDIO TL` (per second: drops, ring KB, longest send ms, Wi-Fi bars 0-3 from nifm, -1 = n/a; nifm exposes no RSSI or link rate) and `AUDIO GAPS` (kept-stream byte offset:length of each dropped run), ending with `AUDIO DONE`.
