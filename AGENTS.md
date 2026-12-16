@@ -77,7 +77,8 @@ Timing: a command takes ~10 ms, `screen` ~60 ms, `shot` ~65 ms. Poll no faster t
 - No `--force` writes (system folders, boot files, `config/nx-autodev/`) except a sysmodule update or a setting the user asked for. No `--force` reads of `Nintendo/`, `emummc/`, `backup/` unless asked.
 - Deleting: `rm` removes one file or one empty folder, never recursively. `sync --delete` only touches files under its target folder, refuses top-level folders (`switch`, the SD root) and refuses to remove more than half of a folder's files (more than 20); run `--dry` first and never pass `--force` to get past those checks without the user's OK.
 - Changing console settings (`swkit settings --auto-sleep ...`): only after the user agreed; report the old value.
-- At most 3 connections per console (a 4th drops the least recently active one); close a connection on EOF. Don't retry a failing command in a loop: after two failures, change approach or report.
+- Up to 8 connections per console (0.8.5+). Over the cap the newcomer gets `ERR busy` (swkit retries for `SWKIT_BUSY_WAIT` s, default 20, then exit 3); an active client is never reset. Close a connection on EOF. Don't retry a failing command in a loop: after two failures, change approach or report.
+- Pin the kit version per test run: `swkit info --expect-kit X.Y.Z` (exit 5 on a mismatch) before trusting results from a console someone else may have updated.
 - Keep evidence: every `swkit run` writes a run folder (stdio log, screenshots, perf.csv, crash report). Report its path.
 
 ## 5. Build → deploy → run
@@ -104,6 +105,23 @@ MCP: `tools/swkit_mcp.py` exposes the same commands as tools (`switch_screen`, `
 Files: `swkit sync build/sd switch/myapp` uploads only changed files (size, then SHA-256 on the console; a per-console manifest skips re-hashing files unchanged since the last sync). `--verify` re-hashes everything, `--delete` removes remote files that are not local. Single files: `swkit put local switch/myapp/`; back with `swkit get REMOTE LOCAL` (streamed to `LOCAL.part`, renamed when complete; any size). Paths may contain spaces. List / delete: `ls`, `rm` (a file, or an empty folder; never recursive). Crash reports outside `run`: `swkit crashes --fetch DIR`, then `swkit symbolize REPORT --elf app.elf`.
 
 Homebrew in application mode gets CPU cores 0-2. Core 3 is shared with the system, including this sysmodule, and can stall for seconds.
+
+**Core-3 starvation (measured, OLED 2026-12-16).** A title that runs heavy work on core 3 (possible with extended core masks) starves the console's Wi-Fi / socket services: kit sends stall 1-2 s, nifm reports 0 bars, audio drops up to 20 % of packets, clips and perf samples stall too. The same title on cores 0-2: 0 drops, sends ≤ 6 ms. For any streaming result (`audio`, `clip`, `perf`) the title must leave core 3 free; if it can't, label the result as affected, don't tune the kit.
+
+### Audio capture (0.8.x)
+
+- `swkit audio out.wav --seconds N` records the running title's final mix (grc:d game-recording feed; PCM s16 stereo 48 kHz). `swkit clip out.mp4 --seconds N --audio` muxes it as AAC.
+- Needs a title running with NACP `video_capture` != 0 (offset 0x3035). `swkit grcprobe audio 5` first: `pkts` > 0, `stuck` 0. `stuck=1` means the reader is blocked in grc:d and cannot be cancelled; new audio is refused until it returns (a reboot clears it).
+- Pre-roll: `--preroll auto[:S]` (default) skips leading silence until the first sound (wait ≤ S s, 20), then keeps N s; `preroll_s` = silence skipped. Titles may be silent or muted on purpose for a while (loading, a muted internal run): trigger on a log line that proves audible output, not on launch.
+- Result fields to judge: `ok`, `drop_pct`, `drops`, `peak_dbfs`, `nonzero_pct`, `first_sound_s`, `gaps` ([t_s in the WAV, s dropped]: each drop is a ~21 ms hole spliced out), `send_max_ms`, `wifi_bars_min` (nifm gives bars 0-3 only, no RSSI). All-zero PCM → `ok: false` "digital silence". `<wav>.meta.json` holds the per-second timeline; `--raw` writes the raw stream first to rule out the PC side.
+- grc:d `Begin` runs once per boot (a second call aborts grc); the sysmodule tracks it. Don't reload the sysmodule mid-boot to "reset" audio.
+
+### Verdicts
+
+Report a test as **VALID** only when every gate holds; otherwise **INVALID** with the failing field, or **INCONCLUSIVE** when the setup was wrong (wrong kit version, title not running / still loading, muted phase, trigger never fired). Never call an inconclusive run a pass or a fail of the code under test.
+- Audio gate (README "Audio capture gate"): kit version OK, `grcprobe audio` pkts > 0 / stuck 0, `audio` ok + `drop_pct` 0 + sound present (`peak_dbfs` > −60 while the title makes sound), `clip --audio` has h264 + aac — with the title off core 3.
+- Run gate: `run` exit 0, no crash report, expected log lines in `stdio.log`, screen class as expected afterwards.
+- Perf: compare only runs with the same kit version, core mask, clocks and scene; quote min/avg/max from `perf.csv`.
 
 ## 6. Several consoles and several agents
 
@@ -201,7 +219,8 @@ Health: `swkit sysinfo` (firmware, battery, temperature, heap, launches), `swkit
 
 1. `swkit doctor` (first session on a console) or `swkit info` → `swkit lease take --tag <run>`.
 2. `swkit screen`: get to HOME with the launch tile selected (`swkit close` if a title runs, `swkit wake` if dark).
-3. `swkit run app.nro --shot-every 10 [--perf-every 1] [--clip-on-crash]` (the clip option only while chasing a crash).
+3. `swkit run app.nro --shot-every 10 [--perf-every 1] [--clip-on-crash]` (the clip option only while chasing a crash). Installed titles: `swkit launch --title <id>`; then `screen` / `focus` to confirm it is in front.
+   Recording: `clip` / `audio` only after the title is past loading and audible, with core 3 free.
 4. Observe / act / verify; read `crash.backtrace` (and watch `crash_clip.mp4`) if it crashed.
 5. Many launches or odd behaviour → `swkit reboot`.
 6. `swkit lease release`; report the run folder.

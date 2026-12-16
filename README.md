@@ -16,6 +16,8 @@ nx-autodev started as a fork of [sys-botbase](https://github.com/olliz0r/sys-bot
 - **Files and apps.** Upload, download and sync files on the SD card (checked by SHA-256), start your NRO and capture its output, fetch crash reports with function names and line numbers.
 - **Recovers by itself.** Reboots back to the HOME menu on its own (wakes the screen, passes the lock screen), with guards against booting the wrong NAND or payload, so overnight test runs keep going.
 - **Safer.** Optional access token, write-protected system folders, memory editing off by default, and a watchdog so a stuck client can't freeze it.
+- **It can hear.** Records what the console plays (the running game's sound, 48 kHz stereo WAV) and adds it to screen recordings, so an agent can check that a game makes sound, not only that it draws.
+- **Knows what is in front.** Asks the console itself whether your game, HOME, a system dialog or sleep is in front, instead of guessing from pixels only.
 - **Shows its state.** The HOME-button LED on the right Joy-Con / Pro Controller blinks fast during file transfers, fades while commands arrive, and blips while a game runs.
 
 ### What the HOME-button LED means
@@ -72,7 +74,11 @@ Several consoles on the same network can be driven at once (e.g. a retail Erista
 | Command round trip | ~100 ms | ~2.5 ms |
 | Stable on HOS 22.x next to other sysmodules | ✗ (crashed `am` at boot) | ✓ (2 MiB heap) |
 | Knows what is on screen (HOME + selected tile, hbmenu, dialogs, crash dialog, lock screens, profile picker; both themes) | ✗ | ✓ |
+| Console state: what is in front (game / HOME / system applet / asleep), from the system, not pixels | ✗ | ✓ `focus` (0.7.0) |
 | Screen recordings (MP4) | ✗ | ✓ ~30 fps, ~2 % frame-time cost (~1 % at 10 fps), optional telemetry track |
+| Game audio capture (WAV, or AAC muxed into clips), with level check, auto pre-roll and drop / gap report | ✗ | ✓ `audio`, `clip --audio` (0.8.x; needs the title's video capture allowed) |
+| Several tools / agents connected at once | 1 at a time | ✓ 8 clients; over the cap a clear `ERR busy` that swkit retries, never a reset mid-command |
+| Version check per test run (`info --expect-kit`) | ✗ | ✓ |
 | Last seconds of screen saved when your app crashes (opt-in) | ✗ | ✓ ~0.6 % frame-time cost at 5 fps, only when enabled |
 | Visual diff against a reference screenshot | ✗ | ✓ |
 | SD files: list / download / upload / sync / delete, any size, uploads SHA-256 verified by the console | ✗ | ✓ (1.3 GB: up 14 MB/s, down 23 MB/s) |
@@ -85,12 +91,17 @@ Several consoles on the same network can be driven at once (e.g. a retail Erista
 | HOME-button LED shows activity (transfer / commands / game running), `led attention` when you must act | ✗ | ✓ |
 | Launch an installed title by id (`launch --title`) | ✗ | ✓ |
 | Settings check (`doctor`) and Auto-Sleep switch | ✗ | ✓ |
-| Several consoles at once, per-session leases | ✗ | ✓ |
+| Several consoles at once, per-session leases; reboots refused while another tool holds the console | ✗ | ✓ |
 | Agent tools (MCP server) | ✗ | ✓ |
 | Access token, write-protected system folders, memory poke off by default | ✗ | ✓ |
 | Watchdog + deadlines: a stuck or deliberately slow client can't hold the service | ✗ | ✓ |
 
 Using an AI agent? Point it at [AGENTS.md](AGENTS.md) (also in the release zip): setup, safety rules, the dev loop and recovery in one file.
+
+### Good to know
+- **Keep your game off CPU core 3 while recording or measuring.** The console's Wi-Fi runs on core 3. A game that keeps core 3 busy makes network sends stall for 1-2 s: audio gets gaps, clips stutter. Run the game on cores 0-2 for those tests.
+- **Audio needs the game to allow video capture** (most retail games do; homebrew forwarders must set it in their NACP). Some games start silent or mute themselves for a while; `audio` waits for the first sound by default.
+- Inputs have no acknowledgement: check the effect with `screen` or a screenshot.
 
 > Experimental. Only for consoles you own.
 
@@ -162,6 +173,9 @@ swkit screen [--settle S]                    home(+tile) | hbmenu | dialog | err
                                              (0.7.0: with a title running, console focus state decides dialog vs other; dialog_source=state|image; wait stays image-only)
 swkit focus                                  0.7.0: what is in front from console state: app | home | applet | asleep | none
 swkit audio out.wav --seconds 10             0.8.0: record the running title's audio (grc:d, 48 kHz s16 stereo); title NACP must allow video capture
+                                             --preroll auto[:S] (default; skip leading silence, wait ≤ S s) | N; --raw (write <out>.raw first); writes <out>.meta.json (gaps, timeline)
+swkit grcprobe video|audio [s]               0.8.2: count grc:d packets without keeping data (is capture possible for this title?)
+swkit info --expect-kit 0.8.9                0.8.5: exit 5 unless the sysmodule is that version
 swkit clip out.mp4 --seconds 10 --audio      0.8.0: clip with the console audio muxed as AAC
                                              (--settle: two matching frames first; use before acting on dialog)
 swkit launch --title 0100XXXXXXXXXXXX       find the title's HOME tile (0-5), select it, launch (R held -> hbmenu), verify title
