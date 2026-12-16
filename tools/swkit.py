@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.8.3"
+VERSION = "0.8.4"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -2879,7 +2879,7 @@ def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start
     monotonic time the stream header arrived (~ the first sample, for muxing). Needs nx-autodev 0.8.0 and a title whose
     NACP allows video capture."""
     out = Path(out)
-    with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 3)) as c:   # 0.8.0 never called grcdBegin; 0.8.0-0.8.2 read the NACP screenshot byte as video_capture
+    with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 4)) as c:   # 0.8.0 no Begin; 0.8.0-0.8.2 wrong NACP byte; 0.8.0-0.8.3 only one stream per boot (fd 1 reuse)
         c.send(f"audioStream {int(seconds)} core={int(core)} prio={int(prio)}" + (" force" if force else "")
                + (" begin=skip" if no_begin else ""))
         ln = c.line(timeout=12)   # setup: NACP check + up to 2 x 3 s waiting for grc:d

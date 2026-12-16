@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.8.3 (2026-12-16, not yet device-tested)
+## 0.8.4 (2026-12-16, not yet device-tested)
+- Fix: only the first audio stream per boot worked. After detaching a stream the main loop closed fd 1 (stdout); the next `accept()` returned fd 1, and that stream's detach then closed its own socket ("connection closed by console" on `clip --audio` / a second `audio`). stdout is now parked on the listener instead. swkit `audio` needs kit 0.8.4.
+
+## 0.8.3 (2026-12-16, OLED: grcprobe video 151 / audio 236 pkts, audio 10 s VALID at peak -18 dBFS; 2nd stream per boot fails, see 0.8.4)
 - Fix: the video-capture check read NACP byte 0x3034 (`screenshot`); `video_capture` is 0x3035. It now uses the libnx `NacpStruct` field, with a build-time `_Static_assert` on the layout. 0.8.0-0.8.2 refused retail titles (screenshot 0 = allowed) and accepted titles with capture off. swkit `audio` / `grcprobe` now need kit 0.8.3.
 
 ## 0.8.2 (2026-12-16, device: both grc:d streams 0 packets on a title with video_capture=0)
