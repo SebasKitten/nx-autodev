@@ -7,6 +7,7 @@
 
 ## Done
 - 0.7.0: `focus` command (console state: pdm focus events + library-applet processes) decides `dialog` in `screen`; image classifier only as fallback; `swkit focus`. Device-tested on both consoles (GV2 HUD, HOME, NetLoader). Hold-POWER overlay and title-launched applets not measured.
+- 0.8.0: `audioStream` (grc:d game audio, Begin-once guard across kit reloads, reader core/prio configurable, sender thread), `swkit audio`, `clip --audio`. Mock-tested only; device validation pending (needs a forwarder with NACP VideoCapture on).
 - 0.6.10: in-game HUD (Gridmap v2) no longer classified as `dialog` (panel-edge rule + fixture).
 - 0.6.9: automatic HOME LED (transfer / commands / app running), `led attention` for operator actions, build renamed to nx-autodev; `do` files device-tested.
 - 0.6.8: psm battery voltage (raw fuel gauge opt-in), `launch --title`, `screen --settle`, busy no longer reported as stock.

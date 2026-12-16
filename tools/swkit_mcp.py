@@ -107,9 +107,14 @@ TOOLS = {
     "switch_crashes": (S("List Atmosphere crash reports, optionally download them.", fetch=s("PC folder to download into")),
                        lambda a: ["crashes"] + (["--fetch", a["fetch"]] if a.get("fetch") else [])),
     "switch_clip": (S("Record the screen into an MP4 (~30 fps; ~2 % frame-time cost for the running app).", output=s("PC path of the .mp4", True), seconds=n("default 10"),
-                      perf=n("also log telemetry every S s (CSV + subtitle track)")),
+                      perf=n("also log telemetry every S s (CSV + subtitle track)"),
+                      audio=b("also record the console audio (nx-autodev 0.8.0, title must allow video capture)")),
                     lambda a: ["clip", a["output"], "--seconds", str(a.get("seconds", 10))]
-                    + (["--perf", str(a["perf"])] if a.get("perf") else [])),
+                    + (["--perf", str(a["perf"])] if a.get("perf") else []) + (["--audio"] if a.get("audio") else [])),
+    "switch_audio": (S("Record what the console plays (running title's final mix, grc:d) into a WAV, 48 kHz s16 stereo. "
+                       "Needs nx-autodev 0.8.0 and a title whose NACP allows video capture.",
+                       output=s("PC path of the .wav", True), seconds=n("1-600, default 10")),
+                     lambda a: ["audio", a["output"], "--seconds", str(a.get("seconds", 10))]),
     "switch_diff": (S("Compare the live screen with a reference PNG saved by `swkit grid ref.png` (160x90 grid).",
                       reference=s("PC path of the reference PNG", True),
                       mask=s("areas to ignore, 'x0,y0,x1,y1;...' in 1280x720 pixels"), heatmap=s("PC path for a diff PNG")),
@@ -210,7 +215,7 @@ def handle(msg):
     m, mid = msg.get("method"), msg.get("id")
     if m == "initialize":
         return {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
-                "serverInfo": {"name": "nx-autodev", "version": "0.7.0"}}
+                "serverInfo": {"name": "nx-autodev", "version": "0.8.0"}}
     if m == "tools/list":
         return {"tools": [{"name": k, "description": v[0]["description"], "inputSchema": v[0]["schema"]} for k, v in TOOLS.items()]}
     if m == "tools/call":

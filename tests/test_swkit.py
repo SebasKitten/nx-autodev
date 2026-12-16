@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -150,6 +151,49 @@ class FocusCmdTest(KitBase):
         finally:
             mock_autodev.State.kit = old
             swkit._KIT.clear()
+
+
+class AudioCmdTest(KitBase):
+    def setUp(self):
+        self.old = (mock_autodev.State.kit, mock_autodev.State.title, mock_autodev.State.video_capture)
+        swkit._KIT.clear()
+
+    def tearDown(self):
+        mock_autodev.State.kit, mock_autodev.State.title, mock_autodev.State.video_capture = self.old
+        mock_autodev.State.audio_begun = False
+        swkit._KIT.clear()
+
+    def test_refused_on_old_kit(self):
+        rc, r = self.sw("audio", os.path.join(self.tmp, "a.wav"), "--seconds", "1")
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+
+    def test_wav(self):
+        mock_autodev.State.kit, mock_autodev.State.title = "0.8.0", "0100000000010000"
+        p = os.path.join(self.tmp, "a.wav")
+        rc, r = self.sw("audio", p, "--seconds", "1")
+        self.assertEqual((rc, r["bytes"], r["s"], r["begun"]), (0, 192000, 1.0, "new"), r)
+        import wave
+        with wave.open(p) as w:
+            self.assertEqual((w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()), (48000, 2, 2, 48000))
+            fr = w.readframes(48)
+        self.assertGreater(max(abs(v) for v in struct.unpack("<96h", fr)), 7000)   # the mock's sine, not silence
+        rc, r = self.sw("audio", p, "--seconds", "1")
+        self.assertEqual((rc, r["begun"]), (0, "boot"), r)   # second call: no new Begin
+
+    def test_refusals(self):
+        mock_autodev.State.kit = "0.8.0"
+        mock_autodev.State.title = ""
+        rc, r = self.sw("audio", os.path.join(self.tmp, "b.wav"), "--seconds", "1")
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+        self.assertIn("no title", r["error"])
+        mock_autodev.State.title, mock_autodev.State.video_capture = "0100000000010000", 0
+        rc, r = self.sw("audio", os.path.join(self.tmp, "b.wav"), "--seconds", "1")
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+        self.assertIn("video capture off", r["error"])
+
+    def test_wav_header(self):
+        h = swkit.wav_header(192000)
+        self.assertEqual((len(h), h[:4], h[8:16], struct.unpack("<I", h[40:44])[0]), (44, b"RIFF", b"WAVEfmt ", 192000))
 
 
 class KitTest(KitBase):

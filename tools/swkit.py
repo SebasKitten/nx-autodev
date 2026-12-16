@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -2721,6 +2721,27 @@ def cmd_clip(cfg, args):
                 stop.wait(args.perf)
         th = threading.Thread(target=loop, daemon=True)
         th.start()
+    au, au_th = None, None
+    if getattr(args, "audio", False):   # 0.8.0: grc:d audio on its own connection (the kit streams it off its main loop)
+        au = {"t": None, "res": None, "err": None, "wav": out.with_suffix(".wav")}
+
+        def au_loop():
+            try:
+                au["res"] = audio_stream(cfg, args.seconds + 1, au["wav"], core=args.audio_core,
+                                         on_start=lambda t: au.__setitem__("t", t))
+            except SwkitError as e:
+                au["err"] = e
+        au_th = threading.Thread(target=au_loop, daemon=True)
+        au_th.start()
+        t_wait = time.monotonic()
+        while au["t"] is None and au["err"] is None and time.monotonic() - t_wait < 12:
+            time.sleep(0.01)
+        if au["err"] is not None:
+            if perf:
+                stop.set()
+                th.join(15)
+                perf.close()
+            raise au["err"]
     try:
         with Conn(cfg["host"], cfg["port"], timeout=15) as c:
             t_clip = time.monotonic()
@@ -2730,6 +2751,8 @@ def cmd_clip(cfg, args):
             stop.set()
             th.join(15)
             perf.close()
+        if au_th:
+            au_th.join(args.seconds + 30)
     if not frames:
         raise SwkitError("no frames captured")
     subs = None
@@ -2746,12 +2769,89 @@ def cmd_clip(cfg, args):
         res["perf"]["srt"] = str(subs.resolve())
     if ff:
         res.update(encode_clip(frames, out, ff, subs=subs if perf and perf.rows else None))
+        if au and au["res"] and au["t"] is not None:   # audio start relative to the first video frame (+-1 frame, unmeasured)
+            res.update(mux_audio(out, au["wav"], au["t"] - (t_clip + frames[0][0]), ff))
         if not args.keep_frames and not args.frames:
             shutil.rmtree(folder, ignore_errors=True)
             res.pop("frames_dir")
     elif not args.frames_only:
         res["note"] = "ffmpeg not found ($FFMPEG or PATH): kept the JPEG frames only"
+    if au:
+        if au["err"] is not None:
+            res["audio_error"] = str(au["err"])
+        elif au["res"]:
+            res["audio"] = au["res"]
     return res
+
+
+# ---------------------------------------------------------------- 0.8.0: audio (grc:d)
+
+AUDIO_BPS = 48000 * 4   # PCM s16 stereo 48 kHz
+
+
+def wav_header(nbytes: int) -> bytes:
+    return (b"RIFF" + struct.pack("<I", 36 + nbytes) + b"WAVEfmt " +
+            struct.pack("<IHHIIHH", 16, 1, 2, 48000, AUDIO_BPS, 4, 16) + b"data" + struct.pack("<I", nbytes))
+
+
+def audio_stream(cfg, seconds, out: Path, core=2, prio=63, force=False, on_start=None) -> dict:
+    """Record the running title's final audio mix (grc:d game-recording feed) into a WAV. on_start(t) gets the PC
+    monotonic time the stream header arrived (~ the first sample, for muxing). Needs nx-autodev 0.8.0 and a title whose
+    NACP allows video capture."""
+    out = Path(out)
+    with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 0)) as c:
+        c.send(f"audioStream {int(seconds)} core={int(core)} prio={int(prio)}" + (" force" if force else ""))
+        ln = c.line(timeout=12)   # setup: NACP check + up to 2 x 3 s waiting for grc:d
+        if ln.startswith("ERR"):
+            raise SwkitError(f"audio: {ln[4:]}", EXIT_REFUSED)
+        if not ln.startswith("AUDIO "):
+            raise SwkitError(f"audio: unexpected reply {ln[:80]!r}")
+        t_start = time.monotonic()
+        hdr = parse_kv(ln)
+        if on_start:
+            on_start(t_start)
+        total = 0
+        with open(out, "wb") as f:
+            f.write(wav_header(0))
+            while True:
+                n = struct.unpack("<I", c.exact(4, timeout=15))[0]
+                if n == 0:
+                    break
+                if n > 0x20000:
+                    raise SwkitError(f"audio: bad chunk length {n}")
+                c.stream(n, f.write, idle=15)
+                total += n
+            f.seek(0)
+            f.write(wav_header(total))
+        end = parse_kv(c.line(timeout=5))
+    res = {"ok": True, "audio": str(out.resolve()), "bytes": total, "s": round(total / AUDIO_BPS, 3),
+           "begun": hdr.get("begun"), "core": hdr.get("core"), "pkts": end.get("pkts"), "drops": end.get("drops", 0),
+           "stuck": end.get("stuck", 0)}
+    short = seconds - total / AUDIO_BPS
+    if res["drops"] or short > 0.1:
+        res["warning"] = (f"{res['drops']} packets dropped" if res["drops"] else "") + \
+                         (f"{' / ' if res['drops'] else ''}{short:.2f} s short (title exited or grc:d stopped?)" if short > 0.1 else "")
+    return res
+
+
+def mux_audio(video: Path, wav: Path, offset: float, ffmpeg) -> dict:
+    """Add the WAV as an AAC track to the MP4 in place. offset = audio start minus video start (s)."""
+    tmp = video.with_name(video.stem + ".mux.mp4")
+    a_in = ["-itsoffset", f"{offset:.3f}", "-i", str(wav)] if offset >= 0 else ["-ss", f"{-offset:.3f}", "-i", str(wav)]
+    cmd = [ffmpeg, "-y", "-loglevel", "error", "-i", str(video)] + a_in + \
+          ["-map", "0", "-map", "1:a", "-c", "copy", "-c:a", "aac", "-b:a", "192k", str(tmp)]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode:
+        tmp.unlink(missing_ok=True)
+        raise SwkitError(f"ffmpeg audio mux failed: {p.stderr.strip()[-300:]}")
+    os.replace(tmp, video)
+    return {"video": str(video.resolve()), "bytes": video.stat().st_size, "av_offset_s": round(offset, 3)}
+
+
+def cmd_audio(cfg, args):
+    """0.8.0: record what the console plays (the running title's final mix) into a WAV, PCM s16 stereo 48 kHz.
+    Read-only for the console's UI; the first use after a boot starts grc:d's game-recording feed (until the reboot)."""
+    return audio_stream(cfg, args.seconds, Path(args.output), core=args.core, prio=args.prio, force=args.force)
 
 
 # ---------------------------------------------------------------- 0.5.0: wake, doctor
@@ -3050,7 +3150,7 @@ def cmd_macro(cfg, args):
 
 # ---------------------------------------------------------------- 0.6.7: step files (`swkit do`) and --brief
 
-DO_READ_ONLY = {"info", "sysinfo", "shot", "grid", "pixel", "screen", "hash", "focus", "wait", "ls", "get", "tail", "crashes", "perf",
+DO_READ_ONLY = {"info", "sysinfo", "shot", "grid", "pixel", "screen", "hash", "focus", "audio", "wait", "ls", "get", "tail", "crashes", "perf",
                 "resources", "diff", "clip", "symbolize", "bench", "alert", "doctor"}
 DO_REFUSED = {"do": "no nested step files", "lease": "`do` takes and releases the lease itself",
               "setup": "run setup by hand", "install-sysmodule": "run install-sysmodule by hand"}
@@ -3527,6 +3627,14 @@ def build_parser():
     p.add_argument("--frames-only", action="store_true", help="no ffmpeg, keep the frames")
     p.add_argument("--perf", type=float, default=0, metavar="S",
                    help="telemetry every S s (clocks / temps / battery): <out>.perf.csv + .srt, muxed as a subtitle track")
+    p.add_argument("--audio", action="store_true", help="0.8.0: also record the console audio (grc:d) into <out>.wav, muxed as AAC")
+    p.add_argument("--audio-core", type=int, default=2, choices=range(4), help="console core of the audio reader (default 2)")
+    p = sp.add_parser("audio", help="0.8.0: record what the console plays (running title's final mix) into a WAV, 48 kHz s16 stereo")
+    p.add_argument("output", help="out.wav")
+    p.add_argument("--seconds", type=float, default=10.0, help="1-600")
+    p.add_argument("--core", type=int, default=2, choices=range(4), help="console core of the reader thread (default 2, off core 3)")
+    p.add_argument("--prio", type=int, default=63, help="reader thread priority 44-63 (63 = lowest, default)")
+    p.add_argument("--force", action="store_true", help="try even when the title's NACP cannot be read (grc:d hangs if capture is off)")
     p = sp.add_parser("doctor", help="check everything that breaks unattended use (console settings, reboot setup, firewall)")
     p.add_argument("--no-net", action="store_true", help="skip the console -> PC connection test")
     p.add_argument("--launch-warn", type=int, default=60)
@@ -3569,7 +3677,7 @@ def build_parser():
 
 COMMANDS = {
     "info": cmd_info, "sysinfo": cmd_sysinfo, "shot": cmd_shot, "grid": cmd_grid, "pixel": cmd_pixel, "screen": cmd_screen,
-    "hash": cmd_hash, "focus": cmd_focus, "wait": cmd_wait, "press": cmd_press, "stick": cmd_stick, "touch": cmd_touch, "ls": cmd_ls,
+    "hash": cmd_hash, "focus": cmd_focus, "audio": cmd_audio, "wait": cmd_wait, "press": cmd_press, "stick": cmd_stick, "touch": cmd_touch, "ls": cmd_ls,
     "get": cmd_get, "tail": cmd_tail, "put": cmd_put, "sync": cmd_sync, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
     "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "setup": cmd_setup, "install-sysmodule": cmd_install,
     "bench": cmd_bench, "mux": cmd_mux, "perf": cmd_perf, "doctor": cmd_doctor, "wake": cmd_wake, "symbolize": cmd_symbolize,
@@ -3586,7 +3694,7 @@ def _fan_paths(args) -> dict:
     file_ = lambda v: (lambda n: str(Path(v).with_name(f"{Path(v).stem}.{n}{Path(v).suffix}")))
     rules = {"run": [("out", "dir")], "crashes": [("fetch", "dir")], "reboot": [("frames", "dir")],
              "install-sysmodule": [("frames", "dir")], "shot": [("output", "file")], "grid": [("output", "file")],
-             "screen": [("output", "file")], "perf": [("out", "file")], "tail": [("out", "file")], "clip": [("output", "file"), ("frames", "dir")],
+             "screen": [("output", "file")], "perf": [("out", "file")], "tail": [("out", "file")], "clip": [("output", "file"), ("frames", "dir")], "audio": [("output", "file")],
              "diff": [("save", "file"), ("heatmap", "file")], "get": [("local", "getlocal")]}
     if args.cmd == "macro" and args.action == "record":
         rules["macro"] = [("file", "file")]

@@ -51,6 +51,8 @@ class State:
     sleep_console = 5
     sessions = 500        # resStat system sessions in use
     input_seq = []        # inputState replies: (buttons, lx, ly[, seen]) per poll
+    video_capture = 2     # 0.8.0: NACP VideoCapture of the running title (0 = audioStream refused)
+    audio_begun = False   # 0.8.0: grc:d Begin done this boot
 
 
 def _grid():
@@ -191,6 +193,35 @@ class Handler(socketserver.StreamRequestHandler):
             elif cmd == "focus" and State.kit >= "0.7.0":   # 0.7.0: title in front when one runs, else HOME
                 reply("FOCUS state=%s app=%s front=%s" % ("app" if State.title else "home", (State.title or "0" * 16).lower(),
                       (State.title or "0100000000001000").lower()))
+            elif cmd == "audioStream" and State.kit >= "0.8.0":   # 0.8.0: 1 kHz sine, chunked like the sysmodule
+                secs = int(a[0]) if a and a[0].isdigit() else 0
+                kv = dict(x.split("=", 1) for x in a[1:] if "=" in x)
+                if not 1 <= secs <= 600:
+                    reply("ERR audioStream <seconds 1-600> [core=0-3] [prio=44-63] [force]")
+                elif not State.title:
+                    reply("ERR no title running")
+                elif State.video_capture == 0:
+                    reply("ERR title %s has video capture off (NACP 0x3034=0): grc:d gives no audio" % State.title.lower())
+                else:
+                    import math
+                    import struct as _st
+                    begun = "boot" if State.audio_begun else "new"
+                    State.audio_begun = True
+                    reply("AUDIO rate=48000 ch=2 bits=16 seconds=%d core=%s begun=%s" % (secs, kv.get("core", "2"), begun))
+                    frame = b"".join(_st.pack("<hh", v, v) for v in
+                                     (int(8000 * math.sin(2 * math.pi * 1000 * i / 48000)) for i in range(48)))
+                    total, pkts = secs * 192000, 0
+                    chunk = frame * (0x1000 // len(frame)) + frame[:0x1000 % len(frame)]
+                    sent = 0
+                    while sent < total:
+                        k = min(len(chunk), total - sent)
+                        reply(_st.pack("<I", k) + chunk[:k])
+                        sent += k
+                        pkts += 1
+                    reply(_st.pack("<I", 0))
+                    reply("AUDIO END bytes=%d pkts=%d frames=%d drops=0 ts0=1000 ts1=%d rc=0x0 stuck=0"
+                          % (sent, pkts, sent // 4, 1000 + secs * 1000000))
+                    return   # the sysmodule closes the stream connection
             elif cmd == "appTiles":   # 0.6.8: ns record order; tile 0 = the title launchTile starts in the mock
                 reply("TILES n=3 0100000000010000 0100000000020000 0100000000030000")
             elif cmd == "led":   # 0.6.8
