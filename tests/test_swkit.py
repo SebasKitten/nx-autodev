@@ -47,7 +47,7 @@ class ClassifierTest(unittest.TestCase):
         "light_start": ("start", None), "dark_start": ("start", None),
         "light_home_tile0": ("home", 0), "light_home_tile1": ("home", 1), "dark_home_tile0": ("home", 0),
         "light_home_bar": ("home", None), "light_home_power": ("home", None),
-        "light_settings": ("other", None), "dark_settings": ("other", None), "light_sleep_dialog": ("dialog", None), "dark_sleep_dialog": ("dialog", None), "game_hud_gridmap": ("other", None), "light_picker": ("picker", None), "dark_picker": ("picker", None),
+        "light_settings": ("other", None), "dark_settings": ("other", None), "light_sleep_dialog": ("dialog", None), "dark_sleep_dialog": ("dialog", None), "game_hud_gridmap": ("other", None), "light_hbmenu": ("hbmenu", None),"light_picker": ("picker", None), "dark_picker": ("picker", None),
         "light_lock3": ("lock3", None),   # Screen Lock "Press the same button three times" (Mariko OLED, sysmodule screenGrid)
         "dark_lock3": ("lock3", None),    # same screen in Basic Black (grid decoded from a pixelPeek JPEG)
         "error_dialog": ("error", None),  # "The software was closed because an error occurred." after an app crash
@@ -68,6 +68,15 @@ class ClassifierTest(unittest.TestCase):
         g = grid((0xE9, 0xEC, 0xF1))
         paint(g, 0, 640, 1280, 720, (0x26, 0x98, 0xBD))
         self.assertEqual(swkit.classify(160, 90, bytes(g))["screen"], "hbmenu")
+
+    def test_hood_cam_blue_body_is_not_hbmenu(self):
+        # 2026-12-11 (dev-2): a blue car body under hood / driver cam filled the bottom row (38/41 frames read hbmenu)
+        g = grid((0x60, 0x70, 0x80))
+        for i, y in enumerate(range(0, 400, 40)):   # sky / scenery: not one uniform colour
+            paint(g, 0, y, 1280, y + 40, (0x70 + 9 * i, 0x90 + 6 * i, 0xC0 - 4 * i))
+        paint(g, 0, 400, 1280, 560, (0x50, 0x50, 0x48))   # road
+        paint(g, 0, 560, 1280, 720, (0x20, 0x40, 0xB0))   # bonnet
+        self.assertNotEqual(swkit.classify(160, 90, bytes(g))["screen"], "hbmenu")
 
     def test_netloader_dialog(self):
         g = grid((0x8E, 0x8F, 0x93))

@@ -451,7 +451,15 @@ def classify(w, h, rgb, tile_count=6) -> dict:
     top, mid = lum(640, 30), lum(640, 360)
     blue = sum(1 for x in (20, 300, 600, 900) if px(x, 712)[2] - px(x, 712)[0] > 50)
     if blue >= 3:
-        return dict(res, screen="dialog" if 100 <= top <= 175 and mid > 200 else "hbmenu")
+        if 100 <= top <= 175 and mid > 200:
+            return dict(res, screen="dialog")
+        # 0.8.6: hbmenu also has one uniform background above the app grid (right half, clear of the logo and the
+        # selected app's text). A blue car bonnet under hood / driver cam filled the bottom row too (dev-2 2026-12-11,
+        # 38/41 frames read hbmenu); its upper half is scenery.
+        us, _ = spread(((880, 140), (1000, 200), (1120, 260), (880, 320), (1040, 360)))
+        if us <= 8:
+            return dict(res, screen="hbmenu")
+        res["detail"] = "blue bottom row without hbmenu's uniform background"
     ps, pm = spread(((280, 240), (1000, 240), (640, 240), (280, 410), (1000, 410)))
     # Uniform centre panel over a dimmed screen (Sleep / power dialog, both themes). The panel must have edges: the dimmed
     # sides at y=240 differ from it, else a uniform game floor under a sky (Gridmap v2 HUD) passed as a dialog.

@@ -3,6 +3,7 @@
 ## 0.8.6 (2026-12-16, not yet device-tested)
 - Fix: audio streams dropped packets under load (OLED 0.8.5: 1812 of 4644, 39 %; the 60 s WAV took 100 s and is spliced). Likely cause (0.8.4 with 32 KiB had 0 drops; not yet re-measured): 0.8.5 cut the initial TCP send buffer to 16 KiB for every socket. The audio socket now sets its own 128 KiB send buffer, and the reader ring is 256 KiB (1.36 s; was 0.68 s). The `AUDIO` header reports `sndbuf=` and `ring=`.
 - swkit `audio`: `drop_pct`, and `sndbuf` when the kit reports it.
+- swkit `screen`: hbmenu also needs its uniform background above the app grid. A blue car bonnet under hood / driver cam filled the bottom row and read as hbmenu (38 of 41 frames, 2026-12-11). Real OLED hbmenu grid added as a test fixture; the hood-cam case is a synthetic test (no real hood-cam frame yet), the dark-theme hbmenu is not re-measured.
 
 ## 0.8.5 (2026-12-16; 8 clients and ERR busy work on the OLED, audio drops 39 %)
 - Client cap 3 -> 8: the initial TCP buffers are now 16+16 KiB (were 32+64) in the same 512 KiB bsd pool; they still grow on demand.
