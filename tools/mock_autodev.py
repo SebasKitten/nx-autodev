@@ -193,6 +193,22 @@ class Handler(socketserver.StreamRequestHandler):
             elif cmd == "focus" and State.kit >= "0.7.0":   # 0.7.0: title in front when one runs, else HOME
                 reply("FOCUS state=%s app=%s front=%s" % ("app" if State.title else "home", (State.title or "0" * 16).lower(),
                       (State.title or "0100000000001000").lower()))
+            elif cmd == "grcProbe" and State.kit >= "0.8.2":   # 0.8.2: packet counts only
+                secs = int(a[1]) if len(a) > 1 and a[1].isdigit() else 0
+                if not a or a[0] not in ("video", "audio") or not 1 <= secs <= 30:
+                    reply("ERR grcProbe video|audio <seconds 1-30> [begin=auto|skip]")
+                elif not State.title:
+                    reply("ERR no title running")
+                elif "begin=skip" in a and not State.audio_begun:
+                    reply("ERR begin=skip but no grcdBegin is recorded for this boot (Transfer would block)")
+                elif State.video_capture == 0:
+                    reply("ERR title %s has video capture off (NACP 0x3034=0)" % State.title.lower())
+                else:
+                    begun = "proc" if State.audio_begun else "new"
+                    State.audio_begun = True
+                    pk = secs * (30 if a[0] == "video" else 47)
+                    reply("GRCPROBE stream=%s seconds=%d pkts=%d bytes=%d rc=0x0 stuck=0 begun=%s vc=%d title=%s"
+                          % (a[0], secs, pk, pk * 4096, begun, State.video_capture, State.title.lower()))
             elif cmd == "audioStream" and State.kit >= "0.8.0":   # 0.8.0: 1 kHz sine, chunked like the sysmodule
                 secs = int(a[0]) if a and a[0].isdigit() else 0
                 kv = dict(x.split("=", 1) for x in a[1:] if "=" in x)

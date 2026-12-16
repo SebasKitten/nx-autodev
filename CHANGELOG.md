@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.8.1 (2026-12-16, not yet device-tested)
+## 0.8.2 (2026-12-16, not yet device-tested)
+- `grcProbe video|audio <s>` / `swkit grcprobe video|audio [s]`: counts grc:d packets on one stream (no data kept) to diagnose capture: video 0 packets = no recording session for the running title.
+- grcdBegin guard: an in-memory once-per-process flag first, the boot marker file only across kit reloads.
+- Known: 0.8.1 audio blocks on the OLED (HOS 22.5) with the BeamNG diag forwarder (NACP VideoCapture 2) while game audio plays; cause still open.
+
+## 0.8.1 (2026-12-16, device: audio still blocks, see 0.8.2)
 - Fix: `audioStream` calls `grcdBegin` before the first Transfer (once per boot, same `grcd_begun` guard). 0.8.0 waited for Transfer to fail first, but on the OLED (HOS 22.5) Transfer blocks instead: with live game audio at −20 dBFS it returned nothing (`rc=0x0 stuck=1`) and Begin never ran. New `begin=skip` (`swkit audio --no-begin`): never call Begin; refuse unless one is recorded for this boot. swkit `audio` / `clip --audio` now require sysmodule 0.8.1.
 - Reboot guard for shared consoles: `reboot`, `install-sysmodule --reboot` and `run --reboot-after` refuse while another tool's lease file names a different holder. Lease files: `--lease-file PATH` (repeatable), `$SWKIT_LEASE_FILE` (os.pathsep list), consoles.json `lease_file`; `{console}` = console name. Format: JSON with `owner` and `expires` (ISO 8601; naive = local time; .NET 7-digit fractions accepted). Absent or expired = free; unreadable = held. `--force-lease "<reason>"` overrides and reports the reason (`forced_lease`). `install-sysmodule --reboot` checks before uploading. The kit's own lease (`<state>/locks/<console>.lock`) works as before.
 ## 0.8.0 (2026-12-16, not yet device-tested)

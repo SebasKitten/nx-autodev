@@ -154,6 +154,24 @@ class FocusCmdTest(KitBase):
 
 
 class AudioCmdTest(KitBase):
+    def test_grcprobe(self):
+        mock_autodev.State.kit, mock_autodev.State.title = "0.8.1", "0100000000010000"
+        rc, r = self.sw("grcprobe", "video", "2")
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)   # needs 0.8.2
+        mock_autodev.State.kit = "0.8.2"
+        swkit._KIT.clear()
+        rc, r = self.sw("grcprobe", "audio", "2", "--no-begin")
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+        self.assertIn("begin=skip", r["error"])
+        rc, r = self.sw("grcprobe", "video", "2")
+        self.assertEqual((rc, r["stream"], r["begun"], r["vc"]), (0, "video", "new", 2), r)
+        self.assertGreater(r["pkts"], 0)
+        rc, r = self.sw("grcprobe", "audio", "1")
+        self.assertEqual((rc, r["begun"], r["stuck"]), (0, "proc", 0), r)
+        mock_autodev.State.title = ""
+        rc, r = self.sw("grcprobe", "audio", "1")
+        self.assertEqual(rc, swkit.EXIT_REFUSED, r)
+
     def setUp(self):
         self.old = (mock_autodev.State.kit, mock_autodev.State.title, mock_autodev.State.video_capture)
         swkit._KIT.clear()

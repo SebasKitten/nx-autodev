@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
@@ -1117,6 +1117,23 @@ def cmd_focus(cfg, args):
         raise SwkitError("focus needs nx-autodev 0.7.0 or newer on the console (swkit install-sysmodule ... --reboot)",
                          EXIT_REFUSED)
     return {"ok": True, **f}
+
+
+def cmd_grcprobe(cfg, args):
+    """0.8.2: read one grc:d stream for N s and count packets (no data kept). video pkts=0 -> no recording session for
+    the running title; video >0 but audio 0 -> recording runs, its audio feed is empty."""
+    with Conn(cfg["host"], cfg["port"], timeout=15, need=(0, 8, 2)) as c:
+        ln = c.query(f"grcProbe {args.stream} {int(args.seconds)}" + (" begin=skip" if args.no_begin else ""),
+                     timeout=int(args.seconds) + 15)
+    if ln.startswith("ERR"):
+        raise SwkitError(f"grcprobe: {ln[4:]}", EXIT_REFUSED)
+    if not ln.startswith("GRCPROBE"):
+        raise SwkitError(f"grcprobe: unexpected reply {ln[:120]!r}")
+    kv = parse_kv(ln)
+    pk = int(kv.get("pkts", 0))
+    return {"ok": pk > 0, "stream": kv.get("stream"), "pkts": pk, "bytes": int(kv.get("bytes", 0)),
+            "rc": kv.get("rc"), "stuck": int(kv.get("stuck", 0)), "begun": kv.get("begun"), "vc": int(kv.get("vc", -1)),
+            "title": str(kv.get("title", "")).upper()}
 
 
 def cmd_hash(cfg, args):
@@ -3215,7 +3232,7 @@ def cmd_macro(cfg, args):
 
 # ---------------------------------------------------------------- 0.6.7: step files (`swkit do`) and --brief
 
-DO_READ_ONLY = {"info", "sysinfo", "shot", "grid", "pixel", "screen", "hash", "focus", "audio", "wait", "ls", "get", "tail", "crashes", "perf",
+DO_READ_ONLY = {"info", "sysinfo", "shot", "grid", "pixel", "screen", "hash", "focus", "grcprobe", "audio", "wait", "ls", "get", "tail", "crashes", "perf",
                 "resources", "diff", "clip", "symbolize", "bench", "alert", "doctor"}
 DO_REFUSED = {"do": "no nested step files", "lease": "`do` takes and releases the lease itself",
               "setup": "run setup by hand", "install-sysmodule": "run install-sysmodule by hand"}
@@ -3552,6 +3569,10 @@ def build_parser():
                    help="re-read until two frames agree (class, tile, image) for up to S s; use before acting on `dialog`")
     sp.add_parser("hash", help="64-bit difference hash of the screen")
     sp.add_parser("focus", help="0.7.0: what is in front (app|home|applet|asleep|none) from console state")
+    p = sp.add_parser("grcprobe", help="0.8.2: count grc:d video/audio packets for N s (capture diagnosis)")
+    p.add_argument("stream", choices=("video", "audio"))
+    p.add_argument("seconds", type=int, nargs="?", default=5)
+    p.add_argument("--no-begin", action="store_true", help="never call grcdBegin (refuse if none is recorded this boot)")
     p = sp.add_parser("wait", help="wait for a screen class, a hash match, or any change")
     p.add_argument("--screen")
     p.add_argument("--tile", type=int)
@@ -3747,7 +3768,7 @@ def build_parser():
 
 COMMANDS = {
     "info": cmd_info, "sysinfo": cmd_sysinfo, "shot": cmd_shot, "grid": cmd_grid, "pixel": cmd_pixel, "screen": cmd_screen,
-    "hash": cmd_hash, "focus": cmd_focus, "audio": cmd_audio, "wait": cmd_wait, "press": cmd_press, "stick": cmd_stick, "touch": cmd_touch, "ls": cmd_ls,
+    "hash": cmd_hash, "focus": cmd_focus, "grcprobe": cmd_grcprobe, "audio": cmd_audio, "wait": cmd_wait, "press": cmd_press, "stick": cmd_stick, "touch": cmd_touch, "ls": cmd_ls,
     "get": cmd_get, "tail": cmd_tail, "put": cmd_put, "sync": cmd_sync, "rm": cmd_rm, "crashes": cmd_crashes, "lease": cmd_lease, "alert": cmd_alert,
     "reboot": cmd_reboot, "recover": cmd_recover, "run": cmd_run, "close": cmd_close, "launch": cmd_launch, "setup": cmd_setup, "install-sysmodule": cmd_install,
     "bench": cmd_bench, "mux": cmd_mux, "perf": cmd_perf, "doctor": cmd_doctor, "wake": cmd_wake, "symbolize": cmd_symbolize,
