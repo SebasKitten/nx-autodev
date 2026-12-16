@@ -1,6 +1,7 @@
 # Changelog
 
-## 0.8.9 (2026-12-16, diagnostics build, not yet device-tested)
+## 0.8.9 (2026-12-16; OLED audio gate VALID with the title off core 3)
+- Measured cause of the 0.8.5-0.8.8 audio drops: the title's core-3 load starves the console's Wi-Fi / socket services (send stalls up to 1.8 s, nifm 0 bars). With the title on 3 cores: 0 drops, sends ≤ 6 ms. README gate updated.
 - Audio drop diagnostics: `AUDIO END` adds send_max_ms / send_slow (sends > 100 ms) / send_ms / full_ms (first full ring) / gaps / tl; then `AUDIO TL` (per second: drops, ring KB, longest send ms, Wi-Fi bars 0-3 from nifm, -1 = n/a; nifm exposes no RSSI or link rate) and `AUDIO GAPS` (kept-stream byte offset:length of each dropped run), ending with `AUDIO DONE`.
 - swkit `audio`: `gaps` ([t_s in the WAV, s dropped]) for skipping spliced regions, `recv_gaps` (PC side, > 100 ms without a chunk), `t_local`, and `<wav>.meta.json` with the timeline; `--raw` makes the receiver only write `<out>.raw` and builds the WAV afterwards.
 
