@@ -1,0 +1,15 @@
+nx-autodev
+
+The sysmodule in sysmodule/ is based on olliz0r/sys-botbase
+(https://github.com/olliz0r/sys-botbase) at commit
+45b6a6419624ed1a1f34aabc9f37336d5f130e61 (v2.5), by olliz0r and contributors,
+licensed under the GNU General Public License v3.0 (see sysmodule/LICENSE).
+
+The upstream code was imported unchanged in its own commit; all nx-autodev
+changes are separate commits on top of it.
+
+nx-autodev is a separate program. It is not a replacement for, or an update
+of, sys-botbase, and it is not endorsed by the sys-botbase authors.
+
+nx-autodev as a whole is distributed under the GNU General Public License v3.0
+(see LICENSE).
