@@ -6,3 +6,4 @@
 *.nsp binary
 *.flag binary
 *.jpg binary
+sysmodule/** -text
