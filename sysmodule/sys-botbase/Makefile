@@ -7,7 +7,8 @@ endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITPRO)/libnx/switch_rules
 
-TARGET		:=	sys-botbase
+TARGET		:=	nx-autodev
+CONFIG_JSON	:=	sys-botbase.json
 BUILD		:=	build
 SOURCES		:=	source
 DATA		:=	data

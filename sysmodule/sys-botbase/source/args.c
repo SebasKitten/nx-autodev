@@ -2,31 +2,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-int parseArgs(char* origargstr, int (*callback)(int, char**))
+// nx-autodev 0.6.3: the line is tokenised in place into a fixed array. Upstream made three heap copies per command
+// (line twice + argv), unchecked, before the auth check: one long line of short words exhausted the 2 MiB heap.
+#define AX_MAX_ARGS 256
+
+int parseArgs(char* argstr, int (*callback)(int, char**))
 {
-    char* argstr = malloc(strlen(origargstr) + 1);
-    memcpy(argstr, origargstr, strlen(origargstr) + 1);
+    static char* argv[AX_MAX_ARGS];
     int argc = 0;
-
-    char* tmpstr = malloc(strlen(argstr) + 1);
-    memcpy(tmpstr, argstr, strlen(argstr) + 1);
-    for (char* p = strtok(tmpstr, " \r\n"); p != NULL; p = strtok(NULL, " \r\n")) {
-        argc++;
+    char* save = NULL;
+    for (char* p = strtok_r(argstr, " \r\n", &save); p != NULL; p = strtok_r(NULL, " \r\n", &save)) {
+        if (argc == AX_MAX_ARGS) { printf("ERR too many arguments (max %d)\n", AX_MAX_ARGS); return 0; }
+        argv[argc++] = p;
     }
-    free(tmpstr);
-
-    if (argc == 0)
-    {
-        return (*callback)(argc, NULL);
-    }
-
-    char** argv = malloc(sizeof(char*) * argc);
-    int i = 0;
-    for (char* p = strtok(argstr, " \r\n"); p != NULL; p = strtok(NULL, " \r\n"))
-        argv[i++] = p;
-
-    int ret = (*callback)(argc, argv);
-    free(argv);
-    free(argstr);
-    return ret;
+    return (*callback)(argc, argc ? argv : NULL);
 }
