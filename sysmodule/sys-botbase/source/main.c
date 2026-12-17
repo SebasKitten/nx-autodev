@@ -23,7 +23,7 @@
 #define HEAP_SIZE 0x00200000
 #define THREAD_SIZE 0x8000   /* nx-autodev: was 0x1A000 x4 (425 KB of the 2 MiB heap) for the freeze / touch / key / click threads; the key / click threads are now created on first use, the freeze thread only with allow_memory */
 #define VERSION_S "2.5"
-#define AX_KIT_VERSION "0.8.10"   // reported by rebootCaps (kit=)
+#define AX_KIT_VERSION "0.9.0"   // reported by rebootCaps (kit=)
 static char* g_cap_buf; static const u64 CAP_SIZE = 0x7D000;   // nx-autodev: the debug capture needs the stock 0x7D000 buffer (smaller sizes are refused with rc 0x668ce); reserved ONCE at start, before the heap fragments, never freed
 
 typedef enum {

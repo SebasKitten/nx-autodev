@@ -30,7 +30,7 @@ import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.8.10"
+VERSION = "0.9.0"
 MIN_KIT = (0, 6, 3)    # oldest sysmodule build this swkit drives (install-sysmodule / reboot / info / doctor accept any)
 BUTTONS = ("A B X Y L R ZL ZR PLUS MINUS LSTICK RSTICK DUP DDOWN DLEFT DRIGHT HOME CAPTURE").split()
 KIT_TID = "430000000000000B"
