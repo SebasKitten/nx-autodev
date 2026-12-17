@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0 (2026-12-17)
+- Source layout: the sysmodule source is now vendored in `sysmodule/` instead of shipped as `src/nx-autodev.patch`. Commit "Import sys-botbase 45b6a64 (olliz0r, GPLv3) unchanged" holds upstream byte for byte (no Atmosphere-libs submodule); the nx-autodev changes are normal commits on top, so `git diff` against the import shows exactly our work. Build: devkitPro `switch-dev`, then `cd sysmodule && make` (`src/BUILD.md`).
+- NOTICE: based on olliz0r/sys-botbase @ 45b6a64, GPLv3; nx-autodev is a separate program, not a replacement for or an update of sys-botbase. Upstream copyright headers and LICENSE kept.
+- No functional change: `.text`, `.rodata`, `.data` and NPDM of the build are identical to 0.8.10 (only the version string and the GNU build-id note differ).
+- Repository history was rewritten on 2026-12-17 (author metadata only, trees unchanged): re-clone instead of pulling.
+
 ## 0.8.10 (2026-12-16; OLED: abandon VALID, audio VALID, hbmenu fix VALID)
 - Fix: a grc:d audio Transfer that never returns no longer leaves the reader stuck until the title exits (`stuck=1`). The reader uses its own grc:d session and sends Transfer as an async request (`svcSendAsyncRequestWithUserBuffer`), waiting in 100 ms slices; on stop it closes the event and the session handle (not `serviceClose`, whose sync close request queues behind the pending Transfer) and the next stream opens a fresh session. Each abandon retires its packet / message buffers until reboot (the server may still write them); after 4 abandons in one boot audio is refused ("reboot"). `AUDIO END` and `GRCPROBE` report `abandoned=` and `gen=` (abandons this boot); swkit `abandoned`, `grcd_gen` / `gen`.
 - `grcprobe audio --force` (test): skips the title / NACP checks; on HOME the Transfer blocks and is abandoned. `--begin-none` (test): never calls Begin.
