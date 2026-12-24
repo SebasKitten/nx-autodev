@@ -112,9 +112,10 @@ static void ax_hex_out(const u8* p, u64 n) {   // fast hex writer (upstream pixe
 }
 
 // ---- SD helpers
-static int ax_sd_ok;
-static int ax_sd(void) {
-    if (!ax_sd_ok) { if (R_SUCCEEDED(fsInitialize()) && R_SUCCEEDED(fsdevMountSdmc())) ax_sd_ok = 1; }   // kept mounted (one fs session)
+static int ax_sd_ok; static u64 ax_sd_last;
+static int ax_sd(void) {   // mounted on demand; ax_sd_idle() closes the fs session again
+    if (!ax_sd_ok && R_SUCCEEDED(fsInitialize())) { if (R_SUCCEEDED(fsdevMountSdmc())) ax_sd_ok = 1; else fsExit(); }
+    ax_sd_last = armGetSystemTick();
     return ax_sd_ok;
 }
 // 0.5.1: paths in file commands may carry %XX escapes (space = %20, '%' = %25), decoded in place; 0 = invalid escape or
@@ -757,6 +758,7 @@ static s64 ax_au_boot_epoch(void) {   // network clock at boot (s), -1 when the 
     return r;
 }
 static int ax_au_begun_this_boot(s64 epoch) {   // 1 = file records a Begin in this boot (or cannot tell: no clock)
+    if (!ax_sd()) return 1;   // the card is no longer kept mounted; without it we cannot tell
     FILE* f = fopen(AX_AU_BEGUN, "r"); if (!f) return 0;
     long long e = 0; int n = fscanf(f, "epoch=%lld", &e); fclose(f);
     if (n != 1 || epoch < 0 || e < 0) return 1;
@@ -864,6 +866,7 @@ static int ax_au_ensure_begin(int beg, const char** begun) {
     if (ax_au_begun_this_boot(ep)) return 0;
     if (beg == 2) { *begun = "none"; return 0; }   // 0.8.10 grcProbe test mode: never Begin, no check (forces a blocking Transfer on a fresh boot)
     if (beg == 1) { printf("ERR begin=skip but no grcdBegin is recorded for this boot (Transfer would block)\n"); return 1; }
+    ax_sd();
     FILE* f = fopen(AX_AU_BEGUN, "w"); if (f) { fprintf(f, "epoch=%lld\n", (long long)ep); fclose(f); }   // record before calling: a crash in Begin must not allow a retry
     ax_au_begun_proc = 1;
     Result rb = grcdBegin();
