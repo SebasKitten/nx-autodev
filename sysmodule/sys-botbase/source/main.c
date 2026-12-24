@@ -63,6 +63,10 @@ int fd_size = 5;
 // we aren't an applet
 u32 __nx_applet_type = AppletType_None;
 
+// libnx opens 3 fsp-srv sessions by default. Atmosphere's fs.mitm has 61 for the whole console, so a resident module
+// should hold as few as possible (the switch-examples sysmodule template also uses 1).
+u32 __nx_fs_num_sessions = 1;
+
 // we override libnx internals to do a minimal init
 void __libnx_initheap(void)
 {
@@ -185,6 +189,13 @@ int makeClickSeq(char* seq)
 
 #include <malloc.h>
 #include "autodev_ext.h"
+
+// give the fs session back once no file command ran for 2 s (main loop only, so never in the middle of a command).
+static void ax_sd_idle(void) {
+    if (!ax_sd_ok || ax_un.active || ax_au_busy || ax_au_tx_busy || ax_vp_busy) return;
+    if (armTicksToNs(armGetSystemTick() - ax_sd_last) < 2000000000ull) return;
+    fsdevUnmountDevice("sdmc"); fsExit(); ax_sd_ok = 0;
+}
 // key / clickSeq threads: created on the first command that needs them (saves 2 x 32 KB of heap otherwise)
 static int ax_key_thr, ax_click_thr;
 static void ax_need_thread(int click) {
@@ -241,7 +252,7 @@ int argmain(int argc, char** argv)
         printf("[reboot] nx-autodev rebootTo entry=%d list=%d%s%s\n", r_entry, r_list, r_dry ? " dry" : "", r_nounlock ? " nounlock" : "");
         fflush(stdout);
         int issued = reboot_run(r_entry, r_list, r_kip, r_dry, r_hw, r_nounlock, r_payload, r_nandany, r_chainok);
-        if (issued) { ax_sd_ok = 0; printf("[reboot] reboot call issued, console still running\n"); }   // reboot_run unmounted sdmc
+        if (issued) { ax_sd_ok = 0; fsExit(); printf("[reboot] reboot call issued, console still running\n"); }   // reboot_run unmounted sdmc
         return 0;
     }
 
@@ -1250,7 +1261,7 @@ int main()
             freeze_thr_state = Idle;
         mutexUnlock(&freezeMutex);
         ax_unlock_step();   // 0.3.3: at most one capture + press every 2 s while the boot unlock is active
-        ax_launch_poll(); ax_led_tick();   // 0.5.0: application launch counter (one pm:dmnt query per second); 0.6.8: HOME LED state
+        ax_launch_poll(); ax_led_tick(); ax_sd_idle();   // 0.5.0: application launch counter (one pm:dmnt query per second); 0.6.8: HOME LED state
         if (fd_count > 1 && armTicksToNs(armGetSystemTick() - last_reap) > 5000000000ull) {   // drop clients idle for 10 min (0.6.3: unauthenticated ones after 10 s when a token is set)
             last_reap = armGetSystemTick();
             for (int j = fd_count - 1; j >= 1; j--) {
